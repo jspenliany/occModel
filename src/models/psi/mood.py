@@ -69,15 +69,20 @@ class MoodLayer:
         a_min, a_max = hardship_cfg.arousal_absolute_bounds
         c_min, _ = hardship_cfg.competence_absolute_bounds
 
-        if delta_v < 0 and self.faith_shield > 0:
-            # 护盾按百分比完全吸收、冲抵痛苦
-            mitigated_loss = delta_v * (1.0 - self.faith_shield)
-            self.valence = max(v_min, min(v_max, self.valence + mitigated_loss))
-            self.competence = max(c_min, self.competence - hardship_cfg.competence_wear_step)  # 轻微磨损信心
-        else:
-            # 毫无防护，肉身接下打击，并受到放弃率的二次暴击放大
-            amplified_loss = delta_v * (1.0 + self.giving_up_rate)
-            self.valence = max(v_min, min(v_max, self.valence + amplified_loss))
+        if delta_v < 0:
+            if self.faith_shield > 0:
+                # 护盾按百分比吸收、冲抵痛苦
+                mitigated_loss = delta_v * (1.0 - self.faith_shield)
+                self.valence = max(v_min, min(v_max, self.valence + mitigated_loss))
+                self.competence = max(c_min, self.competence - hardship_cfg.competence_wear_step)
+            else:
+                # 毫无防护，肉身接下打击，并受到放弃率的二次暴击放大
+                amplified_loss = delta_v * (1.0 + self.giving_up_rate)
+                self.valence = max(v_min, min(v_max, self.valence + amplified_loss))
+        elif delta_v > 0:
+            # 正向刺激：绝望摆烂时（giving_up_rate 越高）对好事越麻木，最多钝化 50%
+            dampened_gain = delta_v * (1.0 - 0.5 * self.giving_up_rate)
+            self.valence = max(v_min, min(v_max, self.valence + dampened_gain))
 
         self.arousal = max(a_min, min(a_max, self.arousal + delta_a))
 
