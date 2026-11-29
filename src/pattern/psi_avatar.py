@@ -39,13 +39,13 @@ class PsiAvatar:
             model_name="google/gemma-4-31b-it"
         )
 
-    def get_reflect_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger") -> list:
+    def get_reflect_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger",user_plans: list | None = None) -> list:
         """生成用于让大模型评估情感冲击（OCC Delta）的请求 Payload"""
         current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
         # 收到用户消息时评估（默认直接返回与 PSI3DGlassBridge 100% 兼容的 8 维 OCC 字典）
         occ_appraisal = self.appraiser.appraise(
             user_input=user_input,
-            user_plans=[{"plan_id": "p1", "title": "完成版本发布", "importance": 0.8}],
+            user_plans=user_plans,
             include_autonomous_meta=True
         )
         logger.debug(f"8 维 OCC 字典...occ_appraisal : {occ_appraisal}")
@@ -82,15 +82,18 @@ class PsiAvatar:
         ]
 
     def apply_appraisal_and_tick(self, appraisal_data: dict, speaker_id: str = "unknown_stranger"):
-        """内化刺激并推进心理时钟"""
-        old_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
+        """内化刺激并推进心理时钟；若人格发生习惯黑化，同步重校准动机槽"""
+        old_ocean = dict(self.engine.p_layer.ocean)
         self.engine.receive_user_stimulus(appraisal_data, speaker_id=speaker_id)
         self.engine.update_system_clock()
-        new_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
-        # 2. 静默期心跳驱动（没人说话时也能生长欲望并决定是否主动搭话）
-        proposal = self.appraiser.tick_idle_and_propose(elapsed_minutes=128)
-        logger.debug(
-            f"[{self.character_name} ({self.engine.p_layer.mbti})] OCC State Changed:\nBefore: {old_state}\nAfter: {new_state}")
+
+        # 若本轮触发了人格微调，同步刷新 PSI 动机槽的人格敏感度权重
+        if self.engine.p_layer.ocean != old_ocean:
+            self.appraiser.motive_tank.calibrate_by_ocean(self.engine.p_layer.ocean)
+
+    def tick_idle(self, elapsed_minutes: float | None = None, now: datetime | None = None) -> dict:
+        """供外部定时心跳调用的静默期推进接口，返回是否主动发起对话及开场意图"""
+        return self.appraiser.tick_idle_and_propose(elapsed_minutes=elapsed_minutes, now=now)
 
     def _record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
         """在对话生成成功后，成对写入用户与 AI 的对话历史"""
@@ -327,6 +330,7 @@ class PsiAvatar:
             "psi_live_state": engine_snapshot,
             "trait_memory_bank": self.trait_list,  # 持久化特质库
             "core_memory_bank": [asdict(m) if hasattr(m, "__dataclass_fields__") else m for m in self.core_memories],   # 核心记忆库
+            "autonomous_appraiser": self.appraiser.to_dict(),
             "chat_history": self.message_history.export_history() if hasattr(self.message_history,
                                                                              'export_history') else []
         }
@@ -366,6 +370,15 @@ class PsiAvatar:
                     self.engine.anger_habit_counter = live_state["anger_habit_counter"]
                 if "in_hardship_flag" in live_state:
                     self.engine.in_hardship_flag = live_state["in_hardship_flag"]
+
+            if "autonomous_appraiser" in archive_data and archive_data["autonomous_appraiser"]:
+                self.appraiser = CognitiveAppraiser.from_dict(
+                    archive_data["autonomous_appraiser"],
+                    llm_client=self.appraiser.llm_client,
+                    enable_llm=self.appraiser.enable_llm,
+                )
+            else:
+                self.appraiser.motive_tank.calibrate_by_ocean(self.engine.p_layer.ocean)
 
             # 3. 恢复静态特质知识库
             self.trait_list = archive_data.get("trait_memory_bank", [])

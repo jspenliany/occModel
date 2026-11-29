@@ -86,7 +86,7 @@ class AvatarOrchestrator:
         avatar = self.avatars[key]
 
         # 1. 情感反射阶段：让 LLM 评估当前事件对该角色的 OCC 冲击
-        reflect_payload = avatar.get_reflect_payload(context, user_message, speaker_id=speaker_id)
+        reflect_payload = avatar.get_reflect_payload(context, user_message, speaker_id=speaker_id, user_plans=[{"plan_id": "p1", "title": "完成版本发布", "importance": 0.8}])
         response = self.llm_client.chat.completions.create(
             model=self.model_name, messages=reflect_payload, temperature=reflect_tempe
         )
