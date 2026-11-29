@@ -14,6 +14,7 @@ from dataclasses import asdict
 from src.message.message_hist import AvatarChatHistory
 from src.models.memory.memory_node import CoreMemoryNode
 from src.models.psi.appraiser import CognitiveAppraiser
+import copy
 
 
 class PsiAvatar:
@@ -91,6 +92,16 @@ class PsiAvatar:
         logger.debug(
             f"[{self.character_name} ({self.engine.p_layer.mbti})] OCC State Changed:\nBefore: {old_state}\nAfter: {new_state}")
 
+    def _record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
+        """在对话生成成功后，成对写入用户与 AI 的对话历史"""
+        self.message_history.add_user_message(user_input, speaker=speaker_id)
+        if hasattr(self.message_history, "add_assistant_message"):
+            self.message_history.add_assistant_message(assistant_reply)
+        elif hasattr(self.message_history, "add_ai_message"):
+            self.message_history.add_ai_message(assistant_reply)
+        else:
+            logger.warning("AvatarChatHistory 缺少 add_assistant_message/add_ai_message 方法，AI 回复未写入历史")
+
     def get_common_chat_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger") -> list:
         """基于内化后的新状态，生成用于最终对话回复的 Prompt Payload（统一收口注入内生动机与自我目标议程）"""
         logger.debug(f"get_common_chat_payload  context: {context}  user_input: {user_input} speaker_id: {speaker_id}")
@@ -109,7 +120,7 @@ class PsiAvatar:
         logger.debug(f"get_response_payload system_prompt: {system_prompt}")
 
         # 把 speaker_id 同步记录进对话历史
-        self.message_history.add_user_message(user_input, speaker=speaker_id)
+        # self.message_history.add_user_message(user_input, speaker=speaker_id)
         logger.debug(f"[{self.character_name} ({self.engine.p_layer.mbti})] Before: {current_state}")
         return [
             ChatCompletionSystemMessageParam(

@@ -100,7 +100,9 @@ class AvatarOrchestrator:
         chat_response = self.llm_client.chat.completions.create(
             model=self.model_name, messages=chat_payload, temperature=system_tempe
         )
-        return chat_response.choices[0].message.content.strip()
+        reply_text = chat_response.choices[0].message.content.strip()
+        avatar.record_chat_turn(user_message, reply_text, speaker_id=speaker_id)
+        return reply_text
 
     def append_trait(self, key: str, trait_text: str,trait_temp=0.15) -> dict:
         """添加特质"""
