@@ -49,6 +49,7 @@ class PSI3DGlassBridge:
                 self.p_layer.dynamic_reshape_trait("A", -0.05)  # 黑化步长稍微加大，方便在短跑测试中肉眼可见
                 self.p_layer.dynamic_reshape_trait("N", 0.05)
                 self.anger_habit_counter = 0
+                self._recalculate_mood_baseline()
         logger.debug("receive_user_stimulus...end")
 
     def update_system_clock(self):
@@ -74,6 +75,7 @@ class PSI3DGlassBridge:
         # 颠覆后，由于内心的猛烈顿悟，重置中期心情层的基准与状态
         self.m_layer.valence = 0.5 if target_absolute_value >= 0.5 else -0.5
         self.m_layer.giving_up_rate = 0.0  # 顿悟瞬间清除一切放弃和摆烂心态
+        self._recalculate_mood_baseline()
         logger.debug("trigger_paradigm_shift_event...end")
 
     def get_current_avatar_state(self, speaker_id: str = "unknown_stranger") -> dict:
@@ -98,6 +100,18 @@ class PSI3DGlassBridge:
                 "social_contract_lore": active_rel.social_contract_lore
             }
         }
+
+    def _recalculate_mood_baseline(self) -> None:
+        """根据当前最新 OCEAN 基因重新计算心境层的长期回归基线"""
+        raw_v = (
+                        self.p_layer.get_trait("E") * 0.5
+                        + self.p_layer.get_trait("A") * 0.3
+                        - self.p_layer.get_trait("N") * 0.35
+                ) * 1.2
+        raw_a = self.p_layer.get_trait("E") * 0.8 + self.p_layer.get_trait("O") * 0.2 - 0.45
+        self.m_layer.baseline_valence = max(-1.0, min(1.0, raw_v))
+        self.m_layer.baseline_arousal = max(-1.0, min(1.0, raw_a))
+
     # 追加入 PSI3DGlassBridge中，实现全状态序列化
     def to_dict(self) -> dict:
         return {
