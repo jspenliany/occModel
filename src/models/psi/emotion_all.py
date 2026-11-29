@@ -160,7 +160,7 @@ class OCCEmotionLayer:
     def calculate_occ_spikes(self, raw_appraisal: dict, personality_layer, mood_layer, speaker_id: str = "unknown_stranger"):
         """
         完备即时情感层结算中心：
-        1. 基于大五人格连续矩阵的五大派系复合加权认知扭曲；
+        1. 基于大五人格连续矩阵的五大派系复合加权认知扭曲；  四类人群，亲人  朋友  陌生人和敌人
         2. 将爆发出的情绪精准路由至【全局自身池】与【当前 speaker_id 靶向池】。
         """
         logger.debug("calculate_occ_spikes......begin")
@@ -204,7 +204,7 @@ class OCCEmotionLayer:
         filtered_appraisal.setdefault("future_desirability", 0.0)
         filtered_appraisal.setdefault("prospect_status", "none")
         filtered_appraisal.setdefault("other_desirability", 0.0)
-        filtered_appraisal.setdefault("other_relationship", rel_profile.intimacy_baseline)
+        filtered_appraisal.setdefault("other_relationship", 0.0)
         filtered_appraisal.setdefault("appealingness", 0.0)
         logger.debug(f"filtered_appraisal: {filtered_appraisal}")
 
@@ -267,7 +267,7 @@ class OCCEmotionLayer:
         appealingness = filtered_appraisal["appealingness"]
 
         # 覆盖基准关系亲疏度（优先使用配置中心里的真实关系基准）
-        if rel_profile.relation_type != "stranger":
+        if rel_profile.relation_type != "unknown_stranger":
             # 若已登记为亲属/伴侣，以关系图谱中的亲密度为准，防止大模型单次误判
             other_relationship = rel_profile.intimacy_baseline
 
