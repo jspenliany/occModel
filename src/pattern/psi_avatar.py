@@ -143,77 +143,73 @@ class PsiAvatar:
         if not trait_data:
             return "no_trait_found"
 
-        # 🌟 1：统一将输入转化为列表，支持单节点和多节点的遍历
+        # 1：统一将输入转化为列表，支持单节点和多节点的遍历
         chunks_to_process = trait_data if isinstance(trait_data, list) else [trait_data]
-
-        # 2. 将当前的 self.trait_list 动态临时映射为字典（保持原有逻辑）
+        # 2. 建立现有特质的复合主键索引
         trait_map = {}
         for t in self.trait_list:
             t_domain = t.get("domain")
-            t_tags = t.get("topic_tags", ["general"])
-            t_entities = t.get("linked_entities", ["unspecified"])
-
-            # 如果历史数据里已经是多实体，需要为每个实体映射对应的 key 引用
+            t_tags = t.get("topic_tags") or ["general"]
+            t_entities = t.get("linked_entities") or ["unspecified"]
             for tag in t_tags:
                 for entity in t_entities:
-                    k = f"{t_domain}:{tag}:{entity}"
-                    trait_map[k] = t
+                    trait_map[f"{t_domain}:{tag}:{entity}"] = t
 
-        # 🌟 2：遍历大模型识别出的所有特质节点
-        for target_chunk in chunks_to_process:
-            domain = target_chunk.get("domain")
-            tags = target_chunk.get("topic_tags", ["general"])
-            entities = target_chunk.get("linked_entities", ["unspecified"])
+            # 2. 按 chunk 粒度去重合并（每个 chunk 至多克隆 1 次、已有对象至多计数 +1 次）
+            for target_chunk in chunks_to_process:
+                if not isinstance(target_chunk, dict):
+                    continue
+                domain = target_chunk.get("domain")
+                tags = target_chunk.get("topic_tags") or ["general"]
+                entities = target_chunk.get("linked_entities") or ["unspecified"]
+                composite_keys = [f"{domain}:{tag}:{entity}" for tag in tags for entity in entities]
 
-            # 如果 tags 或 entities 为空列表，赋予默认值防止遍历失败
-            if not tags: tags = ["general"]
-            if not entities: entities = ["unspecified"]
+                # 查找是否已命中历史特质对象（按对象内存 id 去重）
+                matched_objects = {}
+                for k in composite_keys:
+                    if k in trait_map:
+                        obj = trait_map[k]
+                        matched_objects[id(obj)] = obj
 
-            # 🌟 3：遍历该特质关联的所有【标签】和【实体】，全面建立复合主键
-            for tag in tags:
-                for entity in entities:
-                    composite_key = f"{domain}:{tag}:{entity}"
-
-                    # 3. 执行合并与演进状态机逻辑
-                    if composite_key in trait_map:
-                        existing_trait = trait_map[composite_key]
-                        logger.info(f"🔄 重复特质触发合并结算. Key: {composite_key}")
-
-                        # 认知强化：权重取最大值
-                        existing_trait['emotional_weight'] = max(
-                            float(existing_trait.get('emotional_weight', 0.1)),
-                            float(target_chunk.get('emotional_weight', 0.1))
+                if matched_objects:
+                    for existing_trait in matched_objects.values():
+                        logger.info(f"🔄 重复特质触发合并结算. Domain: {domain}, Entities: {entities}")
+                        existing_trait["emotional_weight"] = max(
+                            float(existing_trait.get("emotional_weight", 0.1)),
+                            float(target_chunk.get("emotional_weight", 0.1)),
                         )
+                        if existing_trait.get("action_mode") != target_chunk.get("action_mode"):
+                            logger.warning(
+                                f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
+                                f"Before: {existing_trait.get('action_mode')} -> After: {target_chunk.get('action_mode')}"
+                            )
+                            existing_trait["action_mode"] = target_chunk.get("action_mode")
+                        existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
+                        existing_trait["last_updated"] = update_time
 
-                        # 观念演进
-                        if existing_trait.get('action_mode') != target_chunk.get('action_mode'):
-                            logger.warning(f"⚠️ [特质异变激活] 虚拟人对 {entity} 的态度发生实质性演进! "
-                                           f"Before: {existing_trait.get('action_mode')} -> After: {target_chunk.get('action_mode')}")
-                            existing_trait['action_mode'] = target_chunk.get('action_mode')
+                    # 将未覆盖的新组合键关联到首个命中的已有对象
+                    primary_obj = next(iter(matched_objects.values()))
+                    for k in composite_keys:
+                        trait_map.setdefault(k, primary_obj)
+                else:
+                    logger.info(f"✨ 发现全新独立特质资产. Keys: {composite_keys}")
+                    chunk_copy = copy.deepcopy(target_chunk)
+                    chunk_copy["mention_count"] = 1
+                    chunk_copy["last_updated"] = update_time
+                    for k in composite_keys:
+                        trait_map[k] = chunk_copy
 
-                        # 频次累加
-                        existing_trait['mention_count'] = existing_trait.get('mention_count', 1) + 1
-                    else:
-                        # 全新特质，打上初识计数，直接写入
-                        logger.info(f"✨ 发现全新独立特质资产. Key: {composite_key}")
+            # 3. 按对象唯一性（id）重组回 self.trait_list
+            seen_ids = set()
+            unique_traits = []
+            for trait in trait_map.values():
+                if id(trait) not in seen_ids:
+                    seen_ids.add(id(trait))
+                    unique_traits.append(trait)
 
-                        # 深拷贝或创建独立副本，避免多个 Key 引用同一个 dict 导致计数被错误翻倍
-                        import copy
-                        chunk_copy = copy.deepcopy(target_chunk)
-                        chunk_copy['mention_count'] = 1
-                        trait_map[composite_key] = chunk_copy
-
-        # 4. 将融合去重后的所有唯一特质对象，重新压回 self.trait_list
-        # 使用 dict.values() 并去重（因为多个 key 可能指向同一个 trait 对象）
-        unique_traits = []
-        for trait in trait_map.values():
-            if trait not in unique_traits:
-                unique_traits.append(trait)
-
-        self.trait_list = unique_traits
-
-        logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
-        return "new_trait_found"
+            self.trait_list = unique_traits
+            logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
+            return "new_trait_found"
 
     def update_memory(self, memory_data: list, update_time: str) -> str:
         """
