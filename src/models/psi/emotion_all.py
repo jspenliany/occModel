@@ -267,7 +267,7 @@ class OCCEmotionLayer:
         appealingness = filtered_appraisal["appealingness"]
 
         # 覆盖基准关系亲疏度（优先使用配置中心里的真实关系基准）
-        if rel_profile.relation_type != "unknown_stranger":
+        if rel_profile.relation_type != "stranger":
             # 若已登记为亲属/伴侣，以关系图谱中的亲密度为准，防止大模型单次误判
             other_relationship = rel_profile.intimacy_baseline
 

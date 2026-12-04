@@ -187,6 +187,59 @@ class LLMPromptRenderer:
         # 2. 组装格式化字符串
         return f"- [{domain}] {tier_desc} Tags: {tags}, Entities: {entities}, Intent Mode: {mode} (Mention Count: {count})"
 
+    POSITIVE_SPIKE_POOL = ("Joy", "Hope", "Admiration", "Liking", "Pride", "Gratitude", "Satisfaction")
+    NEGATIVE_SPIKE_POOL = ("Anger", "Distress", "Reproach", "Disliking", "Resentment", "Fears_Confirmed")
+
+    def _get_emotion_peaks(self, active_emotions: dict) -> tuple[str, float, str, float]:
+        max_pos_emo, max_pos_val = max(
+            ((emo, active_emotions.get(emo, 0.0)) for emo in self.POSITIVE_SPIKE_POOL),
+            key=lambda x: x[1],
+            default=("Joy", 0.0),
+        )
+        max_neg_emo, max_neg_val = max(
+            ((emo, active_emotions.get(emo, 0.0)) for emo in self.NEGATIVE_SPIKE_POOL),
+            key=lambda x: x[1],
+            default=("Anger", 0.0),
+        )
+        return max_pos_emo, max_pos_val, max_neg_emo, max_neg_val
+
+    def _format_energy_and_punctuation_rule(self, avatar_state: dict) -> str:
+        """
+        动态能量与标点约束：严格对齐 mood_arousal、OCC 情绪峰值与 MBTI 底色，
+        彻底消除原本写死 "Since Arousal is low... BAN !" 与高唤醒/正向爆发态之间的指令冲突。
+        """
+        arousal = float(avatar_state.get("mood_arousal", 0.0))
+        valence = float(avatar_state.get("mood_valence", 0.0))
+        mbti = avatar_state.get("mbti", "UNKNOWN")
+        active_emotions = avatar_state.get("active_emotions", {})
+        _, max_pos_val, _, max_neg_val = self._get_emotion_peaks(active_emotions)
+
+        if max_neg_val > 0.6:
+            if arousal >= 0.25:
+                return (
+                    f"Match your energy strictly to your real-time state vectors (Arousal={arousal}, Valence={valence}). "
+                    f"You are currently agitated and tense—channel this into sharp, pointed, everyday human phrasing fitting your {mbti} persona. "
+                    f"Avoid cartoonish internet enthusiasm; only use \"!\" sparingly if genuine anger or urgency demands it."
+                )
+            return (
+                f"Match your energy strictly to your real-time state vectors (Arousal={arousal}, Valence={valence}). "
+                f"You are experiencing heavy negative friction with low/restrained arousal—completely BAN exclamation marks (\"!\"), "
+                f"and express your displeasure through cold, compressed, grounded human phrasing fitting your {mbti} persona."
+            )
+        if max_pos_val > 0.6 or (arousal >= 0.25 and valence >= 0.2):
+            return (
+                f"Match your energy strictly to your real-time state vectors (Arousal={arousal}, Valence={valence}). "
+                f"Because your energy/enthusiasm is genuinely elevated right now, natural expressive punctuation "
+                f"(including occasional exclamation marks \"!\") is permitted, while still avoiding fake customer-service cheerfulness. "
+                f"Speak with authentic human spontaneity fitting your {mbti} ({self.profession}) persona."
+            )
+        return (
+            f"Match your energy strictly to your real-time state vectors. Since your current arousal/excitement is "
+            f"restrained (Arousal={arousal}), completely BAN the use of exclamation marks (\"!\"). "
+            f"Avoid cartoonish internet enthusiasm and customer-service filler; use grounded, concise, everyday pragmatic "
+            f"human vocabulary natural to your {mbti} ({self.profession}) persona."
+        )
+
     def _format_self_involvement_model(self, avatar_state: dict) -> str:
         """
         自我涉入度气口控制模型：融合全量 OCC 正负向峰值、微情绪过渡态以及社交关系边界。
@@ -196,20 +249,8 @@ class LLMPromptRenderer:
         rel = avatar_state.get('active_relationship', {})
         intimacy = rel.get('intimacy', 0.0)
 
-        # 1. 聚合 22 种 OCC 情感中的正向峰值与负向峰值（防止漏判 Admiration/Disliking 等情绪）
-        positive_pool = ["Joy", "Hope", "Admiration", "Liking", "Pride", "Gratitude", "Satisfaction"]
-        negative_pool = ["Anger", "Distress", "Reproach", "Disliking", "Resentment", "Fears_Confirmed"]
-
-        max_pos_emo, max_pos_val = max(
-            ((emo, active_emotions.get(emo, 0.0)) for emo in positive_pool),
-            key=lambda x: x[1],
-            default=("Joy", 0.0)
-        )
-        max_neg_emo, max_neg_val = max(
-            ((emo, active_emotions.get(emo, 0.0)) for emo in negative_pool),
-            key=lambda x: x[1],
-            default=("Anger", 0.0)
-        )
+        # 1. 聚合 22 种 OCC 情感中的正向峰值与负向峰值（与能量标点规则共享同一套峰值计算）
+        max_pos_emo, max_pos_val, max_neg_emo, max_neg_val = self._get_emotion_peaks(active_emotions)
 
         # 2. 动态气口路由
         if max_neg_val > 0.6:
@@ -366,6 +407,8 @@ class LLMPromptRenderer:
             logger.debug(f"Interpreting memory list: {memory_str}")
         # 渲染当前对话者的社交关系契约
         relation_str = self._format_relationship_context(avatar_state)
+        # 动态生成能量与标点规则（消除高唤醒状态与感叹号禁令的冲突）
+        energy_rule_str = self._format_energy_and_punctuation_rule(avatar_state)
         # get real-person reply style
         answer_style = self._format_self_involvement_model(avatar_state)
         # Build the functional raw text system prompt
@@ -416,7 +459,7 @@ Background Core Lore: {core_lore}
 3. LANGUAGE NATURALNESS & ANTI-AI BIAS:
    - NEVER use literal technical, programming, or system architecture metaphors (e.g., "execute logic", "terminate process", "malicious input", "threshold reached") to describe everyday human interactions unless explicitly discussing actual coding.
    - NEVER read your backend parameters out loud. Do NOT state definitions like "My dependence on the Apple ecosystem is high" or "My anxiety is elevated." Instead, translate these traits into concrete, real-world behavioral facts (e.g., "my entire dev workflow is tied to iOS anyway", "stuck in the ecosystem"). Let traits be implied through your dilemmas, not your data descriptions.
-   - Match your energy strictly to your real-time state vectors. Since Arousal is low ({avatar_state.get('mood_arousal', 0.0)}) and you are an {mbti}, completely BAN the use of exclamation marks ("!"). Avoid cartoonish internet enthusiasm. Use sharp, concise, everyday pragmatic human vocabulary. Speak like a real, slightly impatient, and direct modern professional.
+   - {energy_rule_str}
    - [RELATIONAL REGISTER ALIGNMENT]: Strictly adapt your speech register, addressing style, and emotional vulnerability to the `INTERLOCUTOR & RELATIONAL CONTEXT` above. Do NOT talk to a spouse or parent the same way you talk to a stranger or coworker.
 4. SPECIAL CONSTRAINT (Despair & Resilience): 
    - If Giving-up Rate is high (close to 1.0) or Competence is collapsed (close to 0.0), your dialogue should manifest profound defeatism, lack of effort, passive-aggressiveness, or complete emotional numbness.
