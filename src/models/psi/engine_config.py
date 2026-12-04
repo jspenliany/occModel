@@ -1,4 +1,4 @@
-from typing import Tuple, Dict, List
+from typing import Tuple, Dict, List,Optional
 from pydantic import BaseModel, Field
 
 class TraitRangeConfig(BaseModel):
@@ -179,39 +179,219 @@ class CognitiveFilterConfig(BaseModel):
 
 
 class RelationalProfile(BaseModel):
-    """独立的人际关系契约配置（与特质、记忆平级隔离）"""
+    """独立且可动态演化的人际关系契约配置（支持升温晋升、缓冲抗震与心寒决裂）"""
     target_user_id: str = Field(..., description="对话者ID")
-    relation_type: str = Field(...,
-                               description="关系类型，如: 'spouse'(夫妻), 'parent'(父母), 'child'(子女), 'colleague'(同事), 'stranger'(陌生人)")
-    intimacy_baseline: float = Field(default=0.8,
-                                     description="亲密度基准 [-1.0, 1.0]，直接映射到 OCC 的 other_relationship")
-    emotional_vulnerability: float = Field(default=1.5,
-                                           description="情感易伤乘数：越亲近的人批评你，负面情绪放大倍数越高")
-    power_dynamic: str = Field(default="equal",
-                               description="权力结构: 'equal'(平等), 'superior'(长辈/权威), 'subordinate'(晚辈)")
+    relation_type: str = Field(
+        ...,
+        description="关系类型: 'spouse'/'parent'/'child'/'colleague' (结构身份) 或 'stranger'/'acquaintance'/'friend'/'confidant'/'hostile' (动态社交身份)"
+    )
+    intimacy_baseline: float = Field(default=0.8, description="初始亲密度锚点 [-1.0, 1.0]")
+    current_intimacy: Optional[float] = Field(
+        default=None, description="实时动态亲密度 [-1.0, 1.0]；缺省时自动对齐 intimacy_baseline"
+    )
+    trust_buffer: Optional[float] = Field(
+        default=None, description="情感存款缓冲垫 [0.0, 1.0]：吸收日常轻微摩擦，耗尽后直接磨损亲密度"
+    )
+    resentment_scar: float = Field(
+        default=0.0, ge=0.0, le=1.0, description="累积心寒裂痕 [0.0, 1.0]：重度背叛留下的伤疤，封锁恢复上限"
+    )
+    interaction_count: int = Field(default=0, ge=0, description="与该用户的累计交互回合数")
+    relationship_stage: str = Field(
+        default="",
+        description="关系阶段: 'bonded' | 'warming' | 'neutral' | 'strained' | 'estranged' | 'ruptured'"
+    )
+    emotional_vulnerability: float = Field(default=1.5, description="情感易伤乘数")
+    power_dynamic: str = Field(default="equal", description="权力结构: 'equal' | 'superior' | 'subordinate'")
     social_contract_lore: str = Field(..., description="这段关系的专属行为契约描述")
+
+    def __init__(self, **data):
+        super().__init__(**data)
+        if self.current_intimacy is None:
+            self.current_intimacy = max(-1.0, min(1.0, float(self.intimacy_baseline)))
+        else:
+            self.current_intimacy = max(-1.0, min(1.0, float(self.current_intimacy)))
+
+        if self.trust_buffer is None:
+            self.trust_buffer = round(max(0.05, min(0.65, max(0.0, self.current_intimacy) * 0.6)), 3)
+        else:
+            self.trust_buffer = max(0.0, min(1.0, float(self.trust_buffer)))
+
+        if not self.relationship_stage:
+            self.refresh_stage_and_role()
+
+    @property
+    def effective_intimacy(self) -> float:
+        return self.current_intimacy if self.current_intimacy is not None else self.intimacy_baseline
+
+    def refresh_stage_and_role(self) -> None:
+        cur = self.effective_intimacy
+        fixed_kinship_or_org = {
+            "spouse", "parent", "child", "sibling", "family", "colleague", "boss", "subordinate"
+        }
+        if self.relation_type in fixed_kinship_or_org:
+            # 固定亲属/职场身份：身份不改名，情感阶段发生冷战 -> 心寒疏离 -> 彻底决裂相变
+            if cur <= -0.30:
+                self.relationship_stage = "ruptured"
+            elif cur < 0.30 and self.intimacy_baseline >= 0.50:
+                self.relationship_stage = "estranged"
+            elif cur < 0.62 and self.intimacy_baseline >= 0.65:
+                self.relationship_stage = "strained"
+            elif cur >= 0.70:
+                self.relationship_stage = "bonded"
+            elif cur <= -0.15:
+                self.relationship_stage = "estranged"
+            else:
+                self.relationship_stage = "neutral"
+        else:
+            # 动态社交身份：stranger <-> acquaintance <-> friend <-> confidant 或坠入 hostile
+            if cur <= -0.45:
+                self.relation_type, self.relationship_stage, self.emotional_vulnerability = "hostile", "ruptured", 1.0
+            elif cur <= -0.15:
+                self.relation_type, self.relationship_stage, self.emotional_vulnerability = "stranger", "estranged", 1.0
+            elif cur < 0.22:
+                self.relation_type, self.relationship_stage, self.emotional_vulnerability = "stranger", "neutral", 1.0
+            elif cur < 0.50:
+                self.relation_type, self.relationship_stage, self.emotional_vulnerability = "acquaintance", "warming", 1.15
+            elif cur < 0.78:
+                self.relation_type, self.relationship_stage, self.emotional_vulnerability = "friend", "warming", 1.35
+            else:
+                self.relation_type, self.relationship_stage, self.emotional_vulnerability = "confidant", "bonded", 1.65
+
 
 
 class SocialGraphConfig(BaseModel):
-    """全局社交关系图谱管理中心"""
-    # 1. 存储所有已知交互对象的关系字典，Key 为 target_user_id
-    relationships: Dict[str, RelationalProfile] = Field(
-        default_factory=dict,
-        description="按用户ID索引的人际关系契约字典"
-    )
+    """全局社交关系图谱管理中心（支持具体陌生人自动建档与关系动态演化）"""
+    ANONYMOUS_SPEAKER_IDS: Tuple[str, ...] = ("", "unknown_stranger", "anonymous", "none")
 
-    # 2. 兜底默认配置：当未注册的陌生人发消息时，自动返回此安全契约，防止 KeyError
+    relationships: Dict[str, RelationalProfile] = Field(default_factory=dict)
     default_stranger_profile: RelationalProfile = Field(
         default_factory=lambda: RelationalProfile(
             target_user_id="unknown_stranger",
             relation_type="stranger",
             intimacy_baseline=0.0,
+            current_intimacy=0.0,
+            trust_buffer=0.05,
+            resentment_scar=0.0,
+            relationship_stage="neutral",
             emotional_vulnerability=1.0,
             power_dynamic="equal",
             social_contract_lore="普通社交关系或陌生人。保持正常的社交边界、礼貌距离或默认防备。"
-        ),
-        description="未在图谱中登记的默认关系兜底配置"
+        )
     )
+
+    def _is_anonymous(self, user_id: str) -> bool:
+        uid = (user_id or "").strip()
+        return uid.lower() in self.ANONYMOUS_SPEAKER_IDS
+
+    def get_relation(self, user_id: str, auto_create: bool = True) -> RelationalProfile:
+        """
+        🌟 核心升级：
+        - 匿名 'unknown_stranger' 返回只读默认兜底（不污染 relationships）；
+        - 传入具体外部 speaker_id 且未登记时，自动派生一份独立 stranger 档案写入 relationships！
+        """
+        uid = (user_id or "").strip()
+        if self._is_anonymous(uid):
+            return self.default_stranger_profile
+
+        if uid in self.relationships:
+            return self.relationships[uid]
+
+        if not auto_create:
+            return self.default_stranger_profile
+
+        spawned_profile = RelationalProfile(
+            target_user_id=uid,
+            relation_type="stranger",
+            intimacy_baseline=self.default_stranger_profile.intimacy_baseline,
+            current_intimacy=self.default_stranger_profile.intimacy_baseline,
+            trust_buffer=0.05,
+            resentment_scar=0.0,
+            interaction_count=0,
+            relationship_stage="neutral",
+            emotional_vulnerability=self.default_stranger_profile.emotional_vulnerability,
+            power_dynamic=self.default_stranger_profile.power_dynamic,
+            social_contract_lore=(
+                f"初识交互对象 ({uid})。初始保持正常的陌生人社交边界与礼貌距离；"
+                f"随着持续互动共鸣可自然熟络升温，若遭遇冒犯背叛则会疏远防备。"
+            ),
+        )
+        self.relationships[uid] = spawned_profile
+        return spawned_profile
+
+    def register_relation(self, profile: RelationalProfile) -> None:
+        self.relationships[profile.target_user_id] = profile
+
+    def evolve_relation_after_turn(
+        self,
+        user_id: str,
+        speaker_emotions: Dict[str, float],
+        trait_A: float = 0.5,
+        trait_N: float = 0.5,
+    ) -> Optional[RelationalProfile]:
+        uid = (user_id or "").strip()
+        if self._is_anonymous(uid):
+            return None
+
+        profile = self.get_relation(uid, auto_create=True)
+        profile.interaction_count += 1
+
+        pos_signal = max(
+            speaker_emotions.get("Gratitude", 0.0),
+            speaker_emotions.get("Admiration", 0.0) * 0.85,
+            speaker_emotions.get("Liking", 0.0) * 0.80,
+            speaker_emotions.get("Happy_For", 0.0) * 0.65,
+            speaker_emotions.get("Joy", 0.0) * 0.50,
+        )
+        neg_signal = max(
+            speaker_emotions.get("Anger", 0.0),
+            speaker_emotions.get("Reproach", 0.0) * 0.90,
+            speaker_emotions.get("Disliking", 0.0) * 0.85,
+            speaker_emotions.get("Resentment", 0.0) * 0.80,
+        )
+
+        cur_intimacy = profile.effective_intimacy
+        buffer_val = profile.trust_buffer if profile.trust_buffer is not None else 0.05
+
+        if neg_signal >= 0.20 and neg_signal >= pos_signal:
+            neg_sensitivity = (0.85 + 0.50 * trait_N) * (1.20 - 0.40 * trait_A)
+            if neg_signal < 0.45:
+                # 轻度摩擦优先由 trust_buffer 吸收
+                buffer_cost = neg_signal * 0.18
+                if buffer_val >= buffer_cost:
+                    profile.trust_buffer = round(buffer_val - buffer_cost, 4)
+                    intimacy_loss = neg_signal * 0.02 * neg_sensitivity
+                else:
+                    overflow = buffer_cost - buffer_val
+                    profile.trust_buffer = 0.0
+                    intimacy_loss = (neg_signal * 0.02 + overflow * 0.60) * neg_sensitivity
+            else:
+                # 重度伤害击穿缓冲，结合 emotional_vulnerability 大幅扣减亲密度并沉淀伤疤
+                profile.trust_buffer = round(max(0.0, buffer_val - neg_signal * 0.35), 4)
+                vuln_factor = profile.emotional_vulnerability if cur_intimacy >= 0.40 else 1.0
+                intimacy_loss = (
+                    neg_signal * 0.12 * neg_sensitivity * vuln_factor * (1.0 - 0.30 * profile.trust_buffer)
+                )
+                scar_gain = (neg_signal - 0.40) * 0.08 * neg_sensitivity * (
+                    1.25 if profile.intimacy_baseline >= 0.60 else 0.75
+                )
+                profile.resentment_scar = round(min(1.0, profile.resentment_scar + scar_gain), 4)
+
+            max_ceiling = max(-1.0, 1.0 - 0.85 * profile.resentment_scar)
+            profile.current_intimacy = round(max(-1.0, min(max_ceiling, cur_intimacy - intimacy_loss)), 4)
+
+        elif pos_signal >= 0.20 and neg_signal < 0.20:
+            pos_warmth = max(0.35, 0.65 + 0.60 * trait_A - 0.20 * trait_N)
+            profile.trust_buffer = round(min(0.80, buffer_val + pos_signal * 0.08 * pos_warmth), 4)
+            if pos_signal >= 0.70 and profile.resentment_scar > 0.0:
+                profile.resentment_scar = round(max(0.0, profile.resentment_scar - 0.008), 4)
+
+            max_ceiling = max(-1.0, 1.0 - 0.85 * profile.resentment_scar)
+            headroom = max(0.08, max_ceiling - cur_intimacy) if cur_intimacy >= 0.0 else 1.0
+            intimacy_gain = pos_signal * 0.07 * pos_warmth * headroom
+            profile.current_intimacy = round(max(-1.0, min(max_ceiling, cur_intimacy + intimacy_gain)), 4)
+
+        profile.refresh_stage_and_role()
+        return profile
 
     def get_relation(self, user_id: str) -> RelationalProfile:
         """安全获取指定对话者的关系契约，找不到时无缝降级为陌生人"""

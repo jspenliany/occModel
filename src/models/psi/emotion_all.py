@@ -267,9 +267,22 @@ class OCCEmotionLayer:
         appealingness = filtered_appraisal["appealingness"]
 
         # 覆盖基准关系亲疏度（优先使用配置中心里的真实关系基准）
-        if rel_profile.relation_type != "stranger":
-            # 若已登记为亲属/伴侣，以关系图谱中的亲密度为准，防止大模型单次误判
-            other_relationship = rel_profile.intimacy_baseline
+        # 覆盖关系亲疏度（非匿名且已有互动/预设档案时，以图谱中的实时动态亲密度 effective_intimacy 为准）
+        if uid != "unknown_stranger" and not (
+                rel_profile.relation_type == "stranger" and rel_profile.interaction_count == 0
+        ):
+            other_relationship = rel_profile.effective_intimacy
+
+        # 激活情感易伤乘数：越亲近的人（实时亲密度 >= 0.5）带来负面伤害或指责时，内心痛感显著放大
+        vuln_amp = (
+            1.0 + (rel_profile.emotional_vulnerability - 1.0) * 0.45
+            if rel_profile.effective_intimacy >= 0.50 and rel_profile.emotional_vulnerability > 1.0
+            else 1.0
+        )
+        if desirability < 0 and vuln_amp > 1.0:
+            desirability = max(-1.0, desirability * vuln_amp)
+        if blameworthiness < 0 and vuln_amp > 1.0:
+            blameworthiness = max(-1.0, blameworthiness * vuln_amp)
 
         mood_multiplier = mood_layer.get_mood_multiplier()
 

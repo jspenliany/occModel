@@ -50,6 +50,13 @@ class PSI3DGlassBridge:
                 self.p_layer.dynamic_reshape_trait("N", 0.05)
                 self.anger_habit_counter = 0
                 self._recalculate_mood_baseline()
+        # 第三步：【人际关系动态升温与磨损演化】
+        self.p_layer.config.social_graph.evolve_relation_after_turn(
+            user_id=speaker_id,
+            speaker_emotions=speaker_emotions,
+            trait_A=self.p_layer.get_trait("A"),
+            trait_N=self.p_layer.get_trait("N"),
+        )
         logger.debug("receive_user_stimulus...end")
 
     def update_system_clock(self):
@@ -93,9 +100,15 @@ class PSI3DGlassBridge:
             "faith_shield": round(self.m_layer.faith_shield, 2),
             "active_emotions": {k: round(v, 2) for k, v in speaker_emotions.items() if v > 0.0},
             "external_lingering_emotions": external_lingering,
-            "active_relationship": {
+                        "active_relationship": {
+                "target_user_id": active_rel.target_user_id,
                 "relation_type": active_rel.relation_type,
-                "intimacy": active_rel.intimacy_baseline,
+                "intimacy": round(active_rel.effective_intimacy, 3),
+                "intimacy_baseline": round(active_rel.intimacy_baseline, 3),
+                "relationship_stage": active_rel.relationship_stage,
+                "trust_buffer": round(active_rel.trust_buffer or 0.0, 3),
+                "resentment_scar": round(active_rel.resentment_scar, 3),
+                "interaction_count": active_rel.interaction_count,
                 "power_dynamic": active_rel.power_dynamic,
                 "social_contract_lore": active_rel.social_contract_lore
             }
