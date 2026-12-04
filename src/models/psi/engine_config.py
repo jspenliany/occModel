@@ -393,13 +393,32 @@ class SocialGraphConfig(BaseModel):
         profile.refresh_stage_and_role()
         return profile
 
-    def get_relation(self, user_id: str) -> RelationalProfile:
-        """安全获取指定对话者的关系契约，找不到时无缝降级为陌生人"""
-        return self.relationships.get(user_id, self.default_stranger_profile)
-
-    def register_relation(self, profile: RelationalProfile) -> None:
-        """动态注册或更新某段人际关系"""
-        self.relationships[profile.target_user_id] = profile
+class MutualInhibitionConfig(BaseModel):
+    """【拮抗情绪相互抑制与混合矛盾态配置】"""
+    incoming_spark_suppression: float = Field(
+        default=0.45,
+        description="新爆发情绪对其反向拮抗旧情绪的即时冲抵系数"
+    )
+    dominant_drag_ratio: float = Field(
+        default=0.25,
+        description="占优情绪受到残余反向情绪拖累的衰减系数"
+    )
+    subordinate_inhibition_ratio: float = Field(
+        default=0.65,
+        description="弱势反向情绪被占优情绪侧向抑制的压制系数"
+    )
+    ambivalence_gap_threshold: float = Field(
+        default=0.20,
+        description="判定正反拮抗情绪旗鼓相当（触发爱恨交织/悲喜交加矛盾态）的最大分差阈值"
+    )
+    ambivalence_min_intensity: float = Field(
+        default=0.22,
+        description="触发混合矛盾情绪态的最低单边强度门槛"
+    )
+    ambivalence_mutual_damping: float = Field(
+        default=0.20,
+        description="处于势均力敌矛盾拉扯态时，正反双方的相互内耗阻尼系数"
+    )
 
 
 class EngineConfig(BaseModel):
@@ -408,5 +427,6 @@ class EngineConfig(BaseModel):
     occ_engine: OccEngineConfig = Field(default_factory=OccEngineConfig)
     psychological_state: PsychologicalStateConfig = Field(default_factory=PsychologicalStateConfig)
     cognitive_filter: CognitiveFilterConfig = Field(default_factory=CognitiveFilterConfig)
-    #将社交关系图谱接入全局配置中心
+    mutual_inhibition: MutualInhibitionConfig = Field(default_factory=MutualInhibitionConfig)
+    # 将社交关系图谱接入全局配置中心
     social_graph: SocialGraphConfig = Field(default_factory=SocialGraphConfig)
