@@ -169,61 +169,61 @@ class PsiAvatar:
                 for entity in t_entities:
                     trait_map[f"{t_domain}:{tag}:{entity}"] = t
 
-            # 2. 按 chunk 粒度去重合并（每个 chunk 至多克隆 1 次、已有对象至多计数 +1 次）
-            for target_chunk in chunks_to_process:
-                if not isinstance(target_chunk, dict):
-                    continue
-                domain = target_chunk.get("domain")
-                tags = target_chunk.get("topic_tags") or ["general"]
-                entities = target_chunk.get("linked_entities") or ["unspecified"]
-                composite_keys = [f"{domain}:{tag}:{entity}" for tag in tags for entity in entities]
+        # 2. 按 chunk 粒度去重合并（每个 chunk 至多克隆 1 次、已有对象至多计数 +1 次）
+        for target_chunk in chunks_to_process:
+            if not isinstance(target_chunk, dict):
+                continue
+            domain = target_chunk.get("domain")
+            tags = target_chunk.get("topic_tags") or ["general"]
+            entities = target_chunk.get("linked_entities") or ["unspecified"]
+            composite_keys = [f"{domain}:{tag}:{entity}" for tag in tags for entity in entities]
 
-                # 查找是否已命中历史特质对象（按对象内存 id 去重）
-                matched_objects = {}
-                for k in composite_keys:
-                    if k in trait_map:
-                        obj = trait_map[k]
-                        matched_objects[id(obj)] = obj
+            # 查找是否已命中历史特质对象（按对象内存 id 去重）
+            matched_objects = {}
+            for k in composite_keys:
+                if k in trait_map:
+                    obj = trait_map[k]
+                    matched_objects[id(obj)] = obj
 
-                if matched_objects:
-                    for existing_trait in matched_objects.values():
-                        logger.info(f"🔄 重复特质触发合并结算. Domain: {domain}, Entities: {entities}")
-                        existing_trait["emotional_weight"] = max(
-                            float(existing_trait.get("emotional_weight", 0.1)),
-                            float(target_chunk.get("emotional_weight", 0.1)),
+            if matched_objects:
+                for existing_trait in matched_objects.values():
+                    logger.info(f"🔄 重复特质触发合并结算. Domain: {domain}, Entities: {entities}")
+                    existing_trait["emotional_weight"] = max(
+                        float(existing_trait.get("emotional_weight", 0.1)),
+                        float(target_chunk.get("emotional_weight", 0.1)),
+                    )
+                    if existing_trait.get("action_mode") != target_chunk.get("action_mode"):
+                        logger.warning(
+                            f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
+                            f"Before: {existing_trait.get('action_mode')} -> After: {target_chunk.get('action_mode')}"
                         )
-                        if existing_trait.get("action_mode") != target_chunk.get("action_mode"):
-                            logger.warning(
-                                f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
-                                f"Before: {existing_trait.get('action_mode')} -> After: {target_chunk.get('action_mode')}"
-                            )
-                            existing_trait["action_mode"] = target_chunk.get("action_mode")
-                        existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
-                        existing_trait["last_updated"] = update_time
+                        existing_trait["action_mode"] = target_chunk.get("action_mode")
+                    existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
+                    existing_trait["last_updated"] = update_time
 
-                    # 将未覆盖的新组合键关联到首个命中的已有对象
-                    primary_obj = next(iter(matched_objects.values()))
-                    for k in composite_keys:
-                        trait_map.setdefault(k, primary_obj)
-                else:
-                    logger.info(f"✨ 发现全新独立特质资产. Keys: {composite_keys}")
-                    chunk_copy = copy.deepcopy(target_chunk)
-                    chunk_copy["mention_count"] = 1
-                    chunk_copy["last_updated"] = update_time
-                    for k in composite_keys:
-                        trait_map[k] = chunk_copy
+                # 将未覆盖的新组合键关联到首个命中的已有对象
+                primary_obj = next(iter(matched_objects.values()))
+                for k in composite_keys:
+                    trait_map.setdefault(k, primary_obj)
+            else:
+                logger.info(f"✨ 发现全新独立特质资产. Keys: {composite_keys}")
+                chunk_copy = copy.deepcopy(target_chunk)
+                chunk_copy["mention_count"] = 1
+                chunk_copy["last_updated"] = update_time
+                for k in composite_keys:
+                    trait_map[k] = chunk_copy
 
-            # 3. 按对象唯一性（id）重组回 self.trait_list
-            seen_ids = set()
-            unique_traits = []
-            for trait in trait_map.values():
-                if id(trait) not in seen_ids:
-                    seen_ids.add(id(trait))
-                    unique_traits.append(trait)
+        # 3. 按对象唯一性（id）重组回 self.trait_list
+        seen_ids = set()
+        unique_traits = []
+        for trait in trait_map.values():
+            if id(trait) not in seen_ids:
+                seen_ids.add(id(trait))
+                unique_traits.append(trait)
 
-            self.trait_list = unique_traits
-            logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
-            return "new_trait_found"
+        self.trait_list = unique_traits
+        logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
+        return "new_trait_found"
 
     def update_memory(self, memory_data: list, update_time: str) -> str:
         """
