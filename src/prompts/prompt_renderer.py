@@ -626,7 +626,7 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 2. 事实记忆轨 (Memories): 清洗提炼出文本中发生的瞬时客观事实、共享故事或局部经历（去除情绪宣泄词，还原为干净的陈述句）。
 
 # NORMALIZATION SCHEMA & RULES (严格执行字段定义)
-输出的 JSON 格式必须且只能是一个严格包含以下三个键名的核心对象：
+输出的 JSON 格式必须且只能是一个严格包含以下四个键名的核心对象：
 {{
   "has_trait": true | false,
   "extracted_traits": [...],
