@@ -1,5 +1,5 @@
 # filename: emotion_all.py
-from typing import Dict
+from typing import Dict, List, Tuple
 from src.logger_singleton import logger
 
 
@@ -63,6 +63,42 @@ class OCCEmotionLayer:
     # 跨对话者切换时需要做“归因隔离/可向亲密关系吐槽”提示的负向人际情绪
     NEGATIVE_DIRECTED_NAMES = ("Anger", "Reproach", "Disliking", "Resentment")
 
+    # OCC 标准 11 组正反拮抗情绪对（6 组全局自身池 + 5 组人际靶向池）
+    GLOBAL_OPPONENT_PAIRS: Tuple[Tuple[str, str], ...] = (
+        ("Joy", "Distress"),
+        ("Hope", "Fear"),
+        ("Satisfaction", "Fears_Confirmed"),
+        ("Relief", "Disappointment"),
+        ("Pride", "Shame"),
+        ("Gratification", "Remorse"),
+    )
+    DIRECTED_OPPONENT_PAIRS: Tuple[Tuple[str, str], ...] = (
+        ("Happy_For", "Resentment"),
+        ("Pity", "Gloating"),
+        ("Admiration", "Reproach"),
+        ("Liking", "Disliking"),
+        ("Gratitude", "Anger"),
+    )
+    ALL_OPPONENT_PAIRS: Tuple[Tuple[str, str], ...] = GLOBAL_OPPONENT_PAIRS + DIRECTED_OPPONENT_PAIRS
+    OPPONENT_MAP: Dict[str, str] = {
+        **{pos: neg for pos, neg in ALL_OPPONENT_PAIRS},
+        **{neg: pos for pos, neg in ALL_OPPONENT_PAIRS},
+    }
+
+    AMBIVALENCE_ARCHETYPES: Dict[Tuple[str, str], str] = {
+        ("Joy", "Distress"): "Bittersweet Mixed Affect (悲喜交加：在欣慰与痛楚之间拉扯，切勿表现为纯粹狂喜或纯粹崩溃)",
+        ("Hope", "Fear"): "Anxious Anticipation (患得患失：既抱有强烈期盼又深怕希望落空，语气克制试探)",
+        ("Satisfaction", "Fears_Confirmed"): "Pyrrhic Realization (惨胜式释然：结果虽在意料之中但代价沉重)",
+        ("Relief", "Disappointment"): "Hollow Relief (庆幸中夹杂失落：危机虽解除却难掩遗憾)",
+        ("Pride", "Shame"): "Fragile Defensive Pride (自尊与羞耻撕扯：内心心虚却本能嘴硬护短)",
+        ("Gratification", "Remorse"): "Guilty Accomplishment (成就感中混杂内疚自责)",
+        ("Happy_For", "Resentment"): "Sour-Sweet Envy (替对方高兴的同时忍不住泛起微妙酸意与不甘)",
+        ("Pity", "Gloating"): "Conflicted Schadenfreude (表面同情但心底掠过一丝验证预言的冷意)",
+        ("Admiration", "Reproach"): "Reluctant Respect (不得不服其专业/逻辑，但仍挑剔反感其行事作风)",
+        ("Liking", "Disliking"): "Love-Hate Ambivalence (口嫌体正直：既被吸引亲近又本能嫌弃排斥，切勿一边倒讨好或纯骂街)",
+        ("Gratitude", "Anger"): "Grudging Softening (心里余怒未消，但因对方示好而拉不下脸继续硬怼，语气别扭松动)",
+    }
+
     def __init__(self):
         self.global_emotions: Dict[str, float] = {name: 0.0 for name in self.GLOBAL_EMOTION_NAMES}
         self.directed_emotions: Dict[str, Dict[str, float]] = {}
@@ -92,15 +128,114 @@ class OCCEmotionLayer:
             if all(v <= 0.0 for v in bucket.values()):
                 self.directed_emotions.pop(uid, None)
 
-    def _add_emotion_spark(self, emo_name: str, delta: float, speaker_id: str = "unknown_stranger") -> None:
+    def _add_emotion_spark(
+        self,
+        emo_name: str,
+        delta: float,
+        speaker_id: str = "unknown_stranger",
+        incoming_suppression: float = 0.45,
+    ) -> None:
         if delta <= 0.0:
             return
+        opp_name = self.OPPONENT_MAP.get(emo_name)
+
         if emo_name in self.GLOBAL_EMOTION_NAMES:
+            # 新正向/负向火花先即时冲抵池内残存的反向拮抗情绪
+            if opp_name and incoming_suppression > 0.0:
+                opp_cur = self.global_emotions.get(opp_name, 0.0)
+                if opp_cur > 0.0:
+                    self.global_emotions[opp_name] = max(0.0, opp_cur - delta * incoming_suppression)
             cur = self.global_emotions.get(emo_name, 0.0)
             self.global_emotions[emo_name] = max(0.0, min(1.0, cur + delta))
+
         elif emo_name in self.DIRECTED_EMOTION_NAMES:
             bucket = self._ensure_speaker_bucket(speaker_id)
+            if opp_name and incoming_suppression > 0.0:
+                opp_cur = bucket.get(opp_name, 0.0)
+                if opp_cur > 0.0:
+                    bucket[opp_name] = max(0.0, opp_cur - delta * incoming_suppression)
             bucket[emo_name] = max(0.0, min(1.0, bucket.get(emo_name, 0.0) + delta))
+
+    def _inhibit_pool_pairs(
+        self,
+        pool: Dict[str, float],
+        pairs: Tuple[Tuple[str, str], ...],
+        dominant_drag: float,
+        subordinate_inhib: float,
+        gap_threshold: float,
+        mutual_damping: float,
+    ) -> None:
+        """
+        对指定情绪池内的拮抗情绪对执行侧向相互抑制 (Lateral Mutual Inhibition)：
+        - 一方明显占优 (gap >= gap_threshold)：强力压制弱势反向情绪，占优方承受轻微内耗拖累；
+        - 双方势均力敌 (gap < gap_threshold)：双方适度内耗阻尼并保留共存，交由下游识别为【混合矛盾情绪态】。
+        """
+        for pos_emo, neg_emo in pairs:
+            v_pos = pool.get(pos_emo, 0.0)
+            v_neg = pool.get(neg_emo, 0.0)
+            if v_pos <= 0.0 or v_neg <= 0.0:
+                continue
+
+            gap = abs(v_pos - v_neg)
+            if gap >= gap_threshold:
+                if v_pos > v_neg:
+                    new_pos = max(0.0, v_pos - dominant_drag * v_neg)
+                    new_neg = max(0.0, v_neg - subordinate_inhib * v_pos)
+                else:
+                    new_neg = max(0.0, v_neg - dominant_drag * v_pos)
+                    new_pos = max(0.0, v_pos - subordinate_inhib * v_neg)
+            else:
+                new_pos = max(0.0, v_pos - mutual_damping * v_neg)
+                new_neg = max(0.0, v_neg - mutual_damping * v_pos)
+
+            pool[pos_emo] = min(1.0, new_pos)
+            pool[neg_emo] = min(1.0, new_neg)
+
+    def _apply_mutual_inhibition(self, speaker_id: str, inh_cfg=None) -> None:
+        dom_drag = getattr(inh_cfg, "dominant_drag_ratio", 0.25)
+        sub_inhib = getattr(inh_cfg, "subordinate_inhibition_ratio", 0.65)
+        gap_thr = getattr(inh_cfg, "ambivalence_gap_threshold", 0.20)
+        mut_damp = getattr(inh_cfg, "ambivalence_mutual_damping", 0.20)
+
+        self._inhibit_pool_pairs(
+            self.global_emotions, self.GLOBAL_OPPONENT_PAIRS, dom_drag, sub_inhib, gap_thr, mut_damp
+        )
+        uid = speaker_id or "unknown_stranger"
+        if uid in self.directed_emotions:
+            bucket = self.directed_emotions[uid]
+            self._inhibit_pool_pairs(
+                bucket, self.DIRECTED_OPPONENT_PAIRS, dom_drag, sub_inhib, gap_thr, mut_damp
+            )
+            if all(v <= 0.0 for v in bucket.values()):
+                self.directed_emotions.pop(uid, None)
+
+    def get_ambivalent_emotions(self, speaker_id: str = "unknown_stranger", inh_cfg=None) -> List[Dict]:
+        """
+        检测当前对话者视角下处于【势均力敌拉扯态】的正反拮抗情绪对，
+        避免下游 Prompt 同时注入两条截然相反的强情绪指令导致角色精神分裂。
+        """
+        min_val = getattr(inh_cfg, "ambivalence_min_intensity", 0.22)
+        gap_thr = getattr(inh_cfg, "ambivalence_gap_threshold", 0.20) + 0.05
+        merged = self.get_emotions_for_speaker(speaker_id)
+
+        ambivalent_list: List[Dict] = []
+        for pos_emo, neg_emo in self.ALL_OPPONENT_PAIRS:
+            vp = merged.get(pos_emo, 0.0)
+            vn = merged.get(neg_emo, 0.0)
+            if vp >= min_val and vn >= min_val and abs(vp - vn) <= gap_thr:
+                ambivalent_list.append({
+                    "pos_emo": pos_emo,
+                    "pos_val": round(vp, 2),
+                    "neg_emo": neg_emo,
+                    "neg_val": round(vn, 2),
+                    "tension_score": round((vp + vn) / 2.0, 2),
+                    "description": self.AMBIVALENCE_ARCHETYPES.get(
+                        (pos_emo, neg_emo),
+                        f"Torn between {pos_emo} and {neg_emo}"
+                    ),
+                })
+        ambivalent_list.sort(key=lambda x: x["tension_score"], reverse=True)
+        return ambivalent_list
 
     def get_emotions_for_speaker(self, speaker_id: str = "unknown_stranger") -> Dict[str, float]:
         """
@@ -286,77 +421,86 @@ class OCCEmotionLayer:
 
         mood_multiplier = mood_layer.get_mood_multiplier()
 
+        inh_cfg = getattr(personality_layer.config, "mutual_inhibition", None)
+        inc_sup = getattr(inh_cfg, "incoming_spark_suppression", 0.45)
+
+        def _spark(emo_key: str, amount: float):
+            self._add_emotion_spark(emo_key, amount, uid, incoming_suppression=inc_sup)
+
         # 0. 远期未来前瞻 -> [全局自身池]
         if future_desirability > 0:
             hope_spark = future_desirability * (1.0 + trait_E) * (1.5 - trait_N)
-            self._add_emotion_spark("Hope", hope_spark, uid)
+            _spark("Hope", hope_spark)
 
         # 1.1 & 1.2 预期类与突发事件结果类 -> [全局自身池]
         if prospect_status == "expected":
             if desirability > 0:
-                self._add_emotion_spark("Hope", desirability * (1.0 + trait_E), uid)
+                _spark("Hope", desirability * (1.0 + trait_E))
             elif desirability < 0:
-                self._add_emotion_spark("Fear", abs(desirability) * (1.0 + trait_N), uid)
+                _spark("Fear", abs(desirability) * (1.0 + trait_N))
         elif prospect_status == "confirmed":
             if desirability > 0:
-                self._add_emotion_spark("Satisfaction", desirability, uid)
+                _spark("Satisfaction", desirability)
             elif desirability < 0:
-                self._add_emotion_spark("Fears_Confirmed", abs(desirability), uid)
+                _spark("Fears_Confirmed", abs(desirability))
         elif prospect_status == "disconfirmed":
             if desirability > 0:
-                self._add_emotion_spark("Disappointment", desirability * mood_multiplier, uid)
+                _spark("Disappointment", desirability * mood_multiplier)
             elif desirability < 0:
-                self._add_emotion_spark("Relief", abs(desirability), uid)
+                _spark("Relief", abs(desirability))
         else:  # "none"
             if desirability > 0:
                 joy_spark = (desirability * (1.0 + trait_E)) * (2.0 - mood_multiplier)
-                self._add_emotion_spark("Joy", joy_spark, uid)
+                _spark("Joy", joy_spark)
                 mood_layer.apply_physiological_impact(delta_v=joy_spark * 0.2, delta_a=joy_spark * 0.1)
             elif desirability < 0:
                 distress_spark = (abs(desirability) * (1.0 + trait_N)) * mood_multiplier
-                self._add_emotion_spark("Distress", distress_spark, uid)
+                _spark("Distress", distress_spark)
                 mood_layer.apply_physiological_impact(delta_v=-distress_spark * 0.2, delta_a=distress_spark * 0.1)
 
         # 1.3 他人遭遇 -> [按 speaker_id 隔离的人际靶向池]
         if other_desirability != 0:
             if other_relationship >= 0:
                 if other_desirability > 0:
-                    self._add_emotion_spark("Happy_For", other_desirability * trait_A, uid)
+                    _spark("Happy_For", other_desirability * trait_A)
                 else:
-                    self._add_emotion_spark("Pity", abs(other_desirability) * trait_A, uid)
+                    _spark("Pity", abs(other_desirability) * trait_A)
             else:
                 if other_desirability > 0:
-                    self._add_emotion_spark("Resentment", other_desirability * mood_multiplier, uid)
+                    _spark("Resentment", other_desirability * mood_multiplier)
                 else:
-                    self._add_emotion_spark("Gloating", abs(other_desirability), uid)
+                    _spark("Gloating", abs(other_desirability))
 
         # 2. 行为类：他人行为 -> [靶向池]，自身行为 -> [全局池]
         if blameworthiness > 0:
-            self._add_emotion_spark("Admiration", blameworthiness, uid)
+            _spark("Admiration", blameworthiness)
         elif blameworthiness < 0:
-            self._add_emotion_spark("Reproach", abs(blameworthiness) * mood_multiplier, uid)
+            _spark("Reproach", abs(blameworthiness) * mood_multiplier)
 
         if self_blameworthiness > 0:
-            self._add_emotion_spark("Pride", self_blameworthiness * trait_C, uid)
+            _spark("Pride", self_blameworthiness * trait_C)
         elif self_blameworthiness < 0:
-            self._add_emotion_spark("Shame", abs(self_blameworthiness) * trait_N, uid)
+            _spark("Shame", abs(self_blameworthiness) * trait_N)
 
         # 3. 对象属性类 -> [靶向池]
         if appealingness > 0:
-            self._add_emotion_spark("Liking", appealingness * trait_O, uid)
+            _spark("Liking", appealingness * trait_O)
         elif appealingness < 0:
-            self._add_emotion_spark("Disliking", abs(appealingness) * trait_N, uid)
+            _spark("Disliking", abs(appealingness) * trait_N)
 
         # 4. 复合类：Gratitude/Anger -> [靶向池]，Gratification/Remorse -> [全局池]
         if desirability > 0 and blameworthiness > 0:
-            self._add_emotion_spark("Gratitude", (desirability + blameworthiness) / 2 * trait_A, uid)
+            _spark("Gratitude", (desirability + blameworthiness) / 2 * trait_A)
         if desirability < 0 and blameworthiness < 0:
             anger_spark = ((abs(desirability) + abs(blameworthiness)) / 2) * (1.5 - trait_A) * mood_multiplier
-            self._add_emotion_spark("Anger", anger_spark, uid)
+            _spark("Anger", anger_spark)
         if desirability > 0 and self_blameworthiness > 0:
-            self._add_emotion_spark("Gratification", (desirability + self_blameworthiness) / 2, uid)
+            _spark("Gratification", (desirability + self_blameworthiness) / 2)
         if desirability < 0 and self_blameworthiness < 0:
-            self._add_emotion_spark("Remorse", (abs(desirability) + abs(self_blameworthiness)) / 2 * trait_N, uid)
+            _spark("Remorse", (abs(desirability) + abs(self_blameworthiness)) / 2 * trait_N)
+
+        # 5. 执行拮抗情绪侧向相互抑制（消除强相反情绪无衰减并存）
+        self._apply_mutual_inhibition(uid, inh_cfg=inh_cfg)
 
         # 同步刷新兼容代理视图
         self.active_emotions.sync_from_owner()
