@@ -88,6 +88,10 @@ class PSI3DGlassBridge:
     def get_current_avatar_state(self, speaker_id: str = "unknown_stranger") -> dict:
         active_rel = self.p_layer.config.social_graph.get_relation(speaker_id)
         speaker_emotions = self.e_layer.get_emotions_for_speaker(speaker_id)
+        ambivalent_emotions = self.e_layer.get_ambivalent_emotions(
+            speaker_id=speaker_id,
+            inh_cfg=getattr(self.p_layer.config, "mutual_inhibition", None),
+        )
         external_lingering = self.e_layer.get_external_lingering_emotions(exclude_speaker_id=speaker_id)
         return {
             "profession": self.profession,
@@ -99,6 +103,7 @@ class PSI3DGlassBridge:
             "giving_up_rate": round(self.m_layer.giving_up_rate, 2),
             "faith_shield": round(self.m_layer.faith_shield, 2),
             "active_emotions": {k: round(v, 2) for k, v in speaker_emotions.items() if v > 0.0},
+            "ambivalent_emotions": ambivalent_emotions,
             "external_lingering_emotions": external_lingering,
             "active_relationship": {
                 "target_user_id": active_rel.target_user_id,
