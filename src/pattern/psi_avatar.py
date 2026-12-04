@@ -95,7 +95,7 @@ class PsiAvatar:
         """供外部定时心跳调用的静默期推进接口，返回是否主动发起对话及开场意图"""
         return self.appraiser.tick_idle_and_propose(elapsed_minutes=elapsed_minutes, now=now)
 
-    def _record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
+    def record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
         """在对话生成成功后，成对写入用户与 AI 的对话历史"""
         self.message_history.add_user_message(user_input, speaker=speaker_id)
         if hasattr(self.message_history, "add_assistant_message"):
