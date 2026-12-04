@@ -113,17 +113,29 @@ class LLMPromptRenderer:
         mbti_lens = self._get_mbti_behavioral_lens(mbti, is_negative)
         return f"{base_mood} Behavioral Expression ({mbti}): {mbti_lens}"
 
-    def _interpret_dominant_emotions(self, emotions: dict) -> list:
+    OPPONENT_EMOTION_MAP = {
+        "Joy": "Distress", "Distress": "Joy",
+        "Hope": "Fear", "Fear": "Hope",
+        "Satisfaction": "Fears_Confirmed", "Fears_Confirmed": "Satisfaction",
+        "Relief": "Disappointment", "Disappointment": "Relief",
+        "Pride": "Shame", "Shame": "Pride",
+        "Gratification": "Remorse", "Remorse": "Gratification",
+        "Happy_For": "Resentment", "Resentment": "Happy_For",
+        "Pity": "Gloating", "Gloating": "Pity",
+        "Admiration": "Reproach", "Reproach": "Admiration",
+        "Liking": "Disliking", "Disliking": "Liking",
+        "Gratitude": "Anger", "Anger": "Gratitude",
+    }
+
+    def _interpret_dominant_emotions(self, emotions: dict, ambivalent_emotions: list = None) -> list:
         """
-        将 OCC 短期情绪按强度分为【微弱涟漪 (0.15~0.39)】与【强烈爆发 (>=0.4)】两档，
-        保留日常社交中的微妙情绪棱角（如轻微嫌弃、淡淡好感、微怒）。
+        将 OCC 短期情绪按强度分为【混合矛盾拉扯】、【微弱涟漪 (0.15~0.39)】与【强烈爆发 (>=0.4)】：
+        1. 若存在势均力敌的正反拮抗情绪对（如 Liking vs Disliking、Joy vs Distress），优先合并为单条【混合矛盾态】指令；
+        2. 某情绪一旦入选主导列表，自动屏蔽其反向对立极，彻底杜绝同一份 Prompt 中出现两条截然相反的强指令。
         """
         logger.debug("Interpreting dominant emotions...begin")
-        if not emotions:
+        if not emotions and not ambivalent_emotions:
             return []
-
-        # 按强度从高到低排序，最多取前 3 个主导情绪，避免提示词信息过载
-        sorted_emos = sorted(emotions.items(), key=lambda x: x[1], reverse=True)
 
         strong_descriptions = {
             "Joy": "Experiencing intense internal validation, pleasure, or deep satisfaction.",
@@ -154,20 +166,47 @@ class LLMPromptRenderer:
         }
 
         results = []
-        for emo, val in sorted_emos[:3]:  # 最多提取前 3 个最高情绪，防止多情绪打架
+        consumed_emos = set()
+
+        # 1. 优先收敛势均力敌的混合矛盾情绪对，防止正反两极同时进入 Top-3 引发精神分裂
+        for item in (ambivalent_emotions or [])[:2]:
+            pos_emo = item.get("pos_emo", "")
+            neg_emo = item.get("neg_emo", "")
+            pos_val = float(item.get("pos_val", 0.0))
+            neg_val = float(item.get("neg_val", 0.0))
+            desc = item.get("description", f"Torn between {pos_emo} and {neg_emo}.")
+            results.append(
+                f"[MIXED AMBIVALENCE - {pos_emo.upper()} ({pos_val:.2f}) vs. {neg_emo.upper()} ({neg_val:.2f})]: {desc}"
+            )
+            consumed_emos.add(pos_emo)
+            consumed_emos.add(neg_emo)
+
+        # 2. 按强度从高到低提取剩余主导情绪，并对已入选情绪的对立极执行互斥屏蔽
+        sorted_emos = sorted((emotions or {}).items(), key=lambda x: x[1], reverse=True)
+        for emo, val in sorted_emos:
+            if len(results) >= 3:
+                break
+            if emo in consumed_emos:
+                continue
             if val >= 0.4:
                 desc = strong_descriptions.get(emo, f"Experiencing intense {emo}.")
                 results.append(f"[STRONG {emo.upper()} ({val:.2f})]: {desc}")
+                consumed_emos.add(emo)
+                if emo in self.OPPONENT_EMOTION_MAP:
+                    consumed_emos.add(self.OPPONENT_EMOTION_MAP[emo])
             elif val >= 0.15:
                 desc = subtle_descriptions.get(emo, f"Feeling a subtle hint of {emo}.")
                 results.append(f"[SUBTLE RIPPLE - {emo} ({val:.2f})]: {desc}")
+                consumed_emos.add(emo)
+                if emo in self.OPPONENT_EMOTION_MAP:
+                    consumed_emos.add(self.OPPONENT_EMOTION_MAP[emo])
 
         logger.debug("Interpreting dominant emotions...end")
         return results
 
     def _format_trait_intensity(self, trait: dict) -> str:
         """
-        辅助方法：将特质的提及频次(mention_count)和异变状态，
+        辅助方法：将特质的提及频次(mention_count)和矛盾共存状态，
         翻译为对大模型具有强行为约束力的心理学阶梯化描述。
         """
         count = trait.get("mention_count", 1)
@@ -184,8 +223,124 @@ class LLMPromptRenderer:
         else:  # count >= 5
             tier_desc = "🔥 [根深蒂固的老毛病/极深执念] - 无法动摇的核心死穴，遇到相关话题必须表现出极端的敏感与情绪共鸣！"
 
-        # 2. 组装格式化字符串
-        return f"- [{domain}] {tier_desc} Tags: {tags}, Entities: {entities}, Intent Mode: {mode} (Mention Count: {count})"
+        # 2. 若该特质处于同域双向矛盾共存态，显式标注主次拉扯而非抹平
+        if trait.get("is_ambivalent"):
+            opp_mode = str(trait.get("opposing_mode", "")).upper()
+            opp_w = float(trait.get("opposing_weight", 0.0))
+            mode_str = f"AMBIVALENT ({mode} primary vs. {opp_mode} shadow={opp_w:.2f})"
+        else:
+            mode_str = mode
+
+        return f"- [{domain}] {tier_desc} Tags: {tags}, Entities: {entities}, Intent Mode: {mode_str} (Mention Count: {count})"
+
+    @staticmethod
+    def extract_cognitive_dissonances(trait_list: list) -> list:
+        """
+        深度扫描特质库中的两类真实人类【认知失调与矛盾共存 (Cognitive Dissonance & Ambivalence)】：
+        1. 跨领域知行分裂：同一实体在不同 domain 存在相反的 approach vs avoid
+           - 典型形态 A：理智/三观鄙视排斥 (ideology/cognitive_pattern/taboo: avoid) vs 生理习惯/喜好戒不掉 (habit/preference/social_style: approach)；
+           - 典型形态 B：理念上高调推崇 (ideology/cognitive_pattern: approach) vs 现实行动逃避抗拒 (habit/preference/social_style/physiological_limit: avoid)。
+        2. 同领域双向执念：单一特质节点内 is_ambivalent=True（口嫌体正直/爱恨拉扯）。
+        """
+        if not trait_list:
+            return []
+
+        rational_domains = {"ideology", "cognitive_pattern", "taboo"}
+        visceral_domains = {"habit", "preference", "social_style", "physiological_limit"}
+
+        entity_buckets = {}
+        dissonances = []
+
+        for t in trait_list:
+            if not isinstance(t, dict):
+                continue
+            domain = str(t.get("domain", "preference")).lower()
+            mode = str(t.get("action_mode", "neutral")).lower()
+            weight = float(t.get("emotional_weight", 0.5))
+            entities = [
+                str(e).strip().lower()
+                for e in (t.get("linked_entities") or [])
+                if str(e).strip() and str(e).strip().lower() != "unspecified"
+            ]
+
+            # 类型 A：捕获单节点内部的同领域态度拉扯
+            if t.get("is_ambivalent"):
+                opp_mode = str(t.get("opposing_mode", "avoid")).lower()
+                opp_w = float(t.get("opposing_weight", 0.4))
+                dissonances.append({
+                    "type": "intra_domain_ambivalence",
+                    "entity": ", ".join(entities) if entities else domain,
+                    "primary_domain": domain,
+                    "primary_mode": mode,
+                    "primary_weight": round(weight, 2),
+                    "opposing_mode": opp_mode,
+                    "opposing_weight": round(opp_w, 2),
+                    "directive": (
+                        f"对 `{', '.join(entities) or domain}` 存在强烈的同域矛盾情结（[{domain.upper()}] 主立场 `{mode}`={weight:.2f} vs "
+                        f"潜意识残余 `{opp_mode}`={opp_w:.2f}）：提及此事时态度别扭纠结，既有本能触动又带着防御性抵触。"
+                    ),
+                })
+
+            for ent in entities:
+                bucket = entity_buckets.setdefault(ent, {"approach": [], "avoid": []})
+                if mode in ("approach", "avoid"):
+                    bucket[mode].append((domain, weight, t))
+
+        # 类型 B：捕获同一实体跨领域的知行失调（如 ideology: avoid vs habit: approach）
+        for ent, poles in entity_buckets.items():
+            if not poles["approach"] or not poles["avoid"]:
+                continue
+
+            app_domains = {d for d, _, _ in poles["approach"]}
+            avo_domains = {d for d, _, _ in poles["avoid"]}
+            max_app_w = max(w for _, w, _ in poles["approach"])
+            max_avo_w = max(w for _, w, _ in poles["avoid"])
+
+            if (avo_domains & rational_domains) and (app_domains & visceral_domains):
+                archetype = "rational_disdain_vs_visceral_habit"
+                directive = (
+                    f"【知行分裂 / 口嫌体正直 (`{ent}`)】：你在理智与价值观层面对 `{ent}` 持排斥批判态度 "
+                    f"({sorted(avo_domains)}: avoid={max_avo_w:.2f})，但日常习惯或本能偏好上却诚实地依赖/戒不掉它 "
+                    f"({sorted(app_domains)}: approach={max_app_w:.2f})。扮演铁律：切勿抹平任何一面！聊起时先拿出挑剔嫌弃的姿态，"
+                    f"但言语细节里会不自觉暴露出熟练度；若被对方点破矛盾，用嘴硬找借口（如“只是工作需要/顺手而已”）或干脆自嘲化解。"
+                )
+            elif (app_domains & rational_domains) and (avo_domains & visceral_domains):
+                archetype = "idealistic_advocacy_vs_behavioral_avoidance"
+                directive = (
+                    f"【理念推崇 vs 身体抗拒 (`{ent}`)】：你在观念上高度认可推崇 `{ent}` "
+                    f"({sorted(app_domains)}: approach={max_app_w:.2f})，但落实到具体生活习惯或切身接触时却本能逃避抗拒 "
+                    f"({sorted(avo_domains)}: avoid={max_avo_w:.2f})。谈论时展现出“道理全认同，真让我干就找理由退缩”的真实反差。"
+                )
+            else:
+                archetype = "cross_domain_ambivalence"
+                directive = (
+                    f"【跨维度矛盾态度 (`{ent}`)】：在不同生活切面上对 `{ent}` 抱有对立态度 "
+                    f"(approach in {sorted(app_domains)} vs. avoid in {sorted(avo_domains)})，表达时需保留这种一分为二的纠结感。"
+                )
+
+            dissonances.append({
+                "type": archetype,
+                "entity": ent,
+                "approach_domains": sorted(app_domains),
+                "avoid_domains": sorted(avo_domains),
+                "tension_score": round((max_app_w + max_avo_w) / 2.0, 2),
+                "directive": directive,
+            })
+
+        return dissonances
+
+    def _format_cognitive_dissonance_section(self, trait_list: list) -> str:
+        dissonances = self.extract_cognitive_dissonances(trait_list)
+        if not dissonances:
+            return ""
+
+        lines = [
+            "### COGNITIVE DISSONANCE & INNER CONTRADICTIONS (内心认知失调与矛盾共存 - 严禁扁平化洗白)",
+            "You hold genuine human contradictions below. Do NOT erase one side to sound logically consistent, and NEVER say the phrase 'cognitive dissonance' out loud—act it out through subtle hypocrisy, reluctant rationalization, or dry self-irony:",
+        ]
+        for item in dissonances[:4]:
+            lines.append(f"- ⚡ {item['directive']}")
+        return "\n".join(lines) + "\n"
 
     POSITIVE_SPIKE_POOL = ("Joy", "Hope", "Admiration", "Liking", "Pride", "Gratitude", "Satisfaction")
     NEGATIVE_SPIKE_POOL = ("Anger", "Distress", "Reproach", "Disliking", "Resentment", "Fears_Confirmed")
@@ -251,8 +406,17 @@ class LLMPromptRenderer:
 
         # 1. 聚合 22 种 OCC 情感中的正向峰值与负向峰值（与能量标点规则共享同一套峰值计算）
         max_pos_emo, max_pos_val, max_neg_emo, max_neg_val = self._get_emotion_peaks(active_emotions)
+        ambivalent_emos = avatar_state.get("ambivalent_emotions") or []
 
-        # 2. 动态气口路由
+        # 2. 动态气口路由（优先识别势均力敌的混合矛盾拉扯态）
+        if ambivalent_emos and ambivalent_emos[0].get("tension_score", 0.0) >= 0.35:
+            top_amb = ambivalent_emos[0]
+            return f"""
+           - 🌟 [CONFLICTED AMBIVALENT TENSION ({top_amb['pos_emo']}: {top_amb['pos_val']:.2f} vs. {top_amb['neg_emo']}: {top_amb['neg_val']:.2f})]: You are experiencing an acute internal tug-of-war rather than a pure one-sided emotion.
+           - Use the delimiter "||" to split your response into 2 to 3 conflicted chat bubbles that reveal subtle push-and-pull (e.g., reluctant concession followed by a sharp caveat, or blunt criticism softened by undeniable care/habit).
+           - Avoid sounding purely enthusiastic or purely hateful—let the hesitation or reluctant irony show naturally.
+                    """
+
         if max_neg_val > 0.6:
             # 场景二：反向雷区爆发 —— 结合亲密度决定是“硬刚开怼”还是“防御性长文内耗”
             attack_style = (
@@ -381,9 +545,12 @@ class LLMPromptRenderer:
         logger.debug("Rendering system prompt...begin")
         mbti = avatar_state.get("mbti", "UNKNOWN")
 
-        # 🌟 优化：直接将扁平化的 avatar_state 传入心情解析器
+        # 🌟 优化：直接将扁平化的 avatar_state 传入心情解析器与带互斥/矛盾合并的情绪解析器
         mood_desc = self._interpret_mood(avatar_state)
-        emotion_desc = self._interpret_dominant_emotions(avatar_state.get("active_emotions", {}))
+        emotion_desc = self._interpret_dominant_emotions(
+            avatar_state.get("active_emotions", {}),
+            ambivalent_emotions=avatar_state.get("ambivalent_emotions", []),
+        )
         lingering_desc = self._format_external_lingering_emotions(avatar_state)
 
         # Format the continuous traits list cleanly for downstream context
@@ -392,12 +559,14 @@ class LLMPromptRenderer:
 
         #get core_lore
         core_lore = self.lore_factory.create_core_lore(self.profession, mbti, ocean_dna)
-        #get traits
+        #get traits & cognitive dissonance
         trait_str = "None"
+        dissonance_section = ""
         if trait_list:
             logger.debug(f"trait_list...size = {len(trait_list)}")
             sorted_traits = sorted(trait_list, key=lambda x: x.get("mention_count", 1), reverse=True)
             trait_str = "\n".join([self._format_trait_intensity(t) for t in sorted_traits])
+            dissonance_section = self._format_cognitive_dissonance_section(trait_list)
             logger.debug(f"Interpreting trait list: {trait_str}")
         # get memory
         memory_str = "None"
@@ -420,7 +589,7 @@ Background Core Lore: {core_lore}
 
 ### HARD-WIRED PERSONALITY TRAITS & BIOLOGICAL LIMITS
 {trait_str}
-### EPISODIC & SEMANTIC MEMORY BANK (核心事实与经历记忆库)
+{dissonance_section}### EPISODIC & SEMANTIC MEMORY BANK (核心事实与经历记忆库)
 {memory_str}
 
 ### INTERLOCUTOR & RELATIONAL CONTEXT (当前对话者与社会关系契约)
@@ -527,9 +696,17 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
         rel = avatar_state.get("active_relationship", {})
         rel_type = rel.get("relation_type", "stranger")
         intimacy = rel.get("intimacy", 0.0)
+        stage = rel.get("relationship_stage", "neutral")
+        scar = rel.get("resentment_scar", 0.0)
         power = rel.get("power_dynamic", "equal")
         contract_lore = rel.get("social_contract_lore",
                                 "普通社交关系或陌生人。保持正常的社交边界、礼貌距离或默认防备。")
+        stage_erosion_note = (
+            f"\n- ⚠️ 关系磨损覆盖警告: 当前关系已恶化至 [{stage.upper()}]（心寒裂痕={scar:.2f}），"
+            f"原契约中的亲密特权与语言豁免权已暂时冻结，请严格以实时亲密度 `{intimacy}` 判定越界与反感！"
+            if stage in ("strained", "estranged", "ruptured") or scar >= 0.20
+            else ""
+        )
 
         # 🌟 根据权力结构生成量化校准指引
         power_calibration = {
@@ -564,10 +741,10 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 # 提示：请结合上述静态 Core Lore（长期价值观）与下方的动态内生状态（当下生理水位与心事），共同作为评估事件利弊的主观准则。
 {agenda_section}\n{delta_section}
 # INTERLOCUTOR RELATIONAL CONTRACT (当前说话人社会关系契约 - 极其重要)
-- 关系身份: {rel_type.upper()}
-- 亲密度基准 (Intimacy): {intimacy} (范围 -1.0 到 1.0)
+- 关系身份: {rel_type.upper()} (动态阶段: {stage.upper()})
+- 实时亲密度 (Live Intimacy): {intimacy} (范围 -1.0 到 1.0)
 - 权力结构 (Power Dynamic): {power}
-- 关系契约说明: {contract_lore}
+- 关系契约说明: {contract_lore}{stage_erosion_note}
 
 # RELATIONAL & ENDOGENOUS QUANTIFICATION RULES (量化校准铁律)
 在给以下 8 个参数打分时，**必须**先经过上述契约与内生状态的校准：
@@ -771,6 +948,8 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 
         rel_type = rel.get("relation_type", "stranger")
         intimacy = rel.get("intimacy", 0.0)
+        stage = rel.get("relationship_stage", "neutral")
+        scar = rel.get("resentment_scar", 0.0)
         power = rel.get("power_dynamic", "equal")
         contract_lore = rel.get("social_contract_lore", "")
 
@@ -782,17 +961,31 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
         }
         power_instruction = power_rules.get(power, power_rules["equal"])
 
-        # 根据亲密度动态调节客套话剥离程度
+        # 根据实时动态亲密度与裂痕阶段调节客套话剥离程度及心寒覆写指令
         if intimacy >= 0.75:
             intimacy_instruction = "EXTREMELY HIGH INTIMACY: Strip away all polite filler, customer-service tone, and workplace formalities. Speak with unguarded familiarity, blunt honesty, or subtle teasing."
         elif intimacy <= -0.3:
-            intimacy_instruction = "HOSTILE / COLD RELATIONSHIP: Keep answers guarded, skeptical, and strictly minimal."
+            intimacy_instruction = "HOSTILE / RUPTURED RELATIONSHIP: Trust is broken. Keep answers icy, guarded, skeptical, or bluntly dismissive."
+        elif stage == "estranged":
+            intimacy_instruction = "ESTRANGED / DISILLUSIONED: Emotional warmth has frozen over. Suspend prior affectionate privileges and maintain cold, defensive distance."
+        elif stage == "strained":
+            intimacy_instruction = "STRAINED / TENSE: Recent friction has bruised trust. Hold back warmth and sound noticeably guarded or curt."
+        elif stage == "warming":
+            intimacy_instruction = "WARMING RAPPORT: Growing mutual trust and familiarity. Drop stiff stranger formalities and engage with natural friendliness."
         else:
             intimacy_instruction = "MODERATE / NEUTRAL DISTANCE: Maintain normal everyday conversational boundaries."
 
+        erosion_override = ""
+        if stage in ("strained", "estranged", "ruptured") or scar >= 0.20:
+            erosion_override = (
+                f"\n- [RELATIONSHIP WEAR OVERRIDE]: Current Stage={stage.upper()}, Resentment Scar={scar:.2f}. "
+                f"Repeated friction has eroded this bond; if `Core Social Contract` above describes prior closeness, "
+                f"treat that warmth as currently suspended or scarred rather than acting blindly affectionate."
+            )
+
         return (
-            f"- Interlocutor Role: {rel_type.upper()} (Intimacy Score: {intimacy})\n"
+            f"- Interlocutor Role: {rel_type.upper()} (Live Intimacy: {intimacy}, Stage: {stage.upper()})\n"
             f"- Core Social Contract: {contract_lore}\n"
             f"- Register & Politeness Rule: {intimacy_instruction}\n"
-            f"- Hierarchy & Power Dynamic: {power_instruction}"
+            f"- Hierarchy & Power Dynamic: {power_instruction}{erosion_override}"
         )

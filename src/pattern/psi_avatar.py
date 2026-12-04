@@ -36,7 +36,8 @@ class PsiAvatar:
         self.core_memories: list[CoreMemoryNode] = []
         self.message_history = AvatarChatHistory()
         self.appraiser = CognitiveAppraiser(
-            model_name="google/gemma-4-31b-it"
+            model_name="google/gemma-4-31b-it",
+            ocean=self.engine.p_layer.ocean,
         )
 
     def get_reflect_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger",user_plans: list | None = None) -> list:
@@ -188,16 +189,65 @@ class PsiAvatar:
             if matched_objects:
                 for existing_trait in matched_objects.values():
                     logger.info(f"🔄 重复特质触发合并结算. Domain: {domain}, Entities: {entities}")
-                    existing_trait["emotional_weight"] = max(
-                        float(existing_trait.get("emotional_weight", 0.1)),
-                        float(target_chunk.get("emotional_weight", 0.1)),
+                    old_mode = existing_trait.get("action_mode", "neutral")
+                    old_weight = float(existing_trait.get("emotional_weight", 0.1))
+                    new_mode = target_chunk.get("action_mode", "neutral")
+                    new_weight = float(target_chunk.get("emotional_weight", 0.1))
+
+                    # 初始化或还原双极态度权重账本（兼容旧存档）
+                    sw = existing_trait.setdefault(
+                        "stance_weights",
+                        {"approach": 0.0, "avoid": 0.0, "neutral": 0.0},
                     )
-                    if existing_trait.get("action_mode") != target_chunk.get("action_mode"):
-                        logger.warning(
-                            f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
-                            f"Before: {existing_trait.get('action_mode')} -> After: {target_chunk.get('action_mode')}"
-                        )
-                        existing_trait["action_mode"] = target_chunk.get("action_mode")
+                    sw[old_mode] = max(float(sw.get(old_mode, 0.0)), old_weight)
+
+                    if new_mode == old_mode:
+                        # 同向强化：主态度巩固，若存在反向执念仅极其缓慢地消磨 (-0.05)，保留人性余波
+                        sw[new_mode] = round(max(float(sw.get(new_mode, 0.0)), new_weight), 3)
+                        opp_pole = "avoid" if new_mode == "approach" else ("approach" if new_mode == "avoid" else None)
+                        if opp_pole and sw.get(opp_pole, 0.0) > 0.0:
+                            sw[opp_pole] = round(max(0.0, float(sw[opp_pole]) - 0.05), 3)
+                    else:
+                        # 反向态度碰撞：拒绝失忆式直接抹除，记录双极拉扯（Ambivalence）
+                        sw[new_mode] = round(max(float(sw.get(new_mode, 0.0)), new_weight), 3)
+                        w_app = float(sw.get("approach", 0.0))
+                        w_avo = float(sw.get("avoid", 0.0))
+
+                        if w_app >= 0.40 and w_avo >= 0.40:
+                            # 双方均具备显著情感分量 -> 激活同域矛盾共存态（口嫌体正直/爱恨交织）
+                            primary_mode = new_mode if new_weight >= old_weight else old_mode
+                            secondary_mode = "avoid" if primary_mode == "approach" else "approach"
+                            existing_trait["action_mode"] = primary_mode
+                            existing_trait["opposing_mode"] = secondary_mode
+                            existing_trait["opposing_weight"] = round(sw[secondary_mode], 3)
+                            existing_trait["is_ambivalent"] = True
+                            existing_trait["dissonance_score"] = round(
+                                (min(w_app, w_avo) / max(w_app, w_avo, 1e-6)) * ((w_app + w_avo) / 2.0), 3
+                            )
+                            logger.warning(
+                                f"⚡ [内心矛盾共存激活] 虚拟人对 {entities} 陷入态度拉扯! "
+                                f"Primary={primary_mode}({sw[primary_mode]:.2f}) vs Shadow={secondary_mode}({sw[secondary_mode]:.2f})"
+                            )
+                        else:
+                            # 旧态度原本较浅 (<0.40)，完成正常观念演进迭代
+                            logger.warning(
+                                f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
+                                f"Before: {old_mode} -> After: {new_mode}"
+                            )
+                            existing_trait["action_mode"] = new_mode
+                            existing_trait["is_ambivalent"] = False
+                            existing_trait.pop("opposing_mode", None)
+                            existing_trait.pop("opposing_weight", None)
+
+                    # 重新校验同向衰减后是否仍处于矛盾共存态
+                    w_app_now = float(sw.get("approach", 0.0))
+                    w_avo_now = float(sw.get("avoid", 0.0))
+                    if w_app_now < 0.35 or w_avo_now < 0.35:
+                        existing_trait["is_ambivalent"] = False
+                        existing_trait.pop("opposing_mode", None)
+                        existing_trait.pop("opposing_weight", None)
+
+                    existing_trait["emotional_weight"] = max(old_weight, new_weight)
                     existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
                     existing_trait["last_updated"] = update_time
 
@@ -208,6 +258,14 @@ class PsiAvatar:
             else:
                 logger.info(f"✨ 发现全新独立特质资产. Keys: {composite_keys}")
                 chunk_copy = copy.deepcopy(target_chunk)
+                init_mode = chunk_copy.get("action_mode", "neutral")
+                init_weight = float(chunk_copy.get("emotional_weight", 0.1))
+                chunk_copy["stance_weights"] = {
+                    "approach": init_weight if init_mode == "approach" else 0.0,
+                    "avoid": init_weight if init_mode == "avoid" else 0.0,
+                    "neutral": init_weight if init_mode == "neutral" else 0.0,
+                }
+                chunk_copy["is_ambivalent"] = False
                 chunk_copy["mention_count"] = 1
                 chunk_copy["last_updated"] = update_time
                 for k in composite_keys:
@@ -224,6 +282,14 @@ class PsiAvatar:
         self.trait_list = unique_traits
         logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
         return "new_trait_found"
+
+    def get_cognitive_dissonances(self) -> list[dict]:
+        """
+        扫描当前特质库中的两类深层人性矛盾（Cognitive Dissonance & Ambivalence）：
+        1. 跨领域知行失调（例如 ideology: avoid 理智上鄙视排斥，但 habit/preference: approach 生理习惯上戒不掉）；
+        2. 同领域态度拉扯（同一特质内部 is_ambivalent=True，爱恨交织）。
+        """
+        return LLMPromptRenderer.extract_cognitive_dissonances(self.trait_list)
 
     def update_memory(self, memory_data: list, update_time: str) -> str:
         """
