@@ -100,7 +100,7 @@ class PSI3DGlassBridge:
             "faith_shield": round(self.m_layer.faith_shield, 2),
             "active_emotions": {k: round(v, 2) for k, v in speaker_emotions.items() if v > 0.0},
             "external_lingering_emotions": external_lingering,
-                        "active_relationship": {
+            "active_relationship": {
                 "target_user_id": active_rel.target_user_id,
                 "relation_type": active_rel.relation_type,
                 "intimacy": round(active_rel.effective_intimacy, 3),
