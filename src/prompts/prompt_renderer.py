@@ -854,10 +854,10 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
      - 意识形态相关必须收敛到以下标准二级分类：价值观偏好用 ["value_system"]，社会立场用 ["social_stance"]，宏观主义用 ["macro_ideology"]。
      - 社交与认知约束：社交风格统一使用 ["interpersonal_mode"]，认知模式统一使用 ["thinking_framework"]。
 
-3. "linked_entities" (实体链接库)
-   - 数据类型：Array of Strings
-   - 约束：精确提取原文或经由行为推理出的核心名词/抽象特质词（小写英文，例如："ginger", "minimalism", "self_discipline", "introversion"）。
-   - 推理实体规则：如果原文描述的是一个【具体行为】，`linked_entities` 应提取出该行为背后映射出的【隐含心理学特质或核心概念实体】（例如：从“每天早起跑步”中推理出 ["self_discipline"]，从“别人说话总是不敢打断”中推理出 ["people_pleasing"]）。
+3. "linked_entities" (实体链接库 - 中英双语对齐，极其重要)
+   - 数据类型：Array of Strings (1-3个词)
+   - 约束：**必须优先保留原文语言的核心具体名词/短语（中文对话必须包含中文实体词）**，可附带 1 个标准小写英文别名以便跨语种检索（例如：`["香菜", "cilantro"]`、`["医疗资格考试", "medical_exam"]`、`["迟到", "late"]`）。
+   - 禁止只输出抽象英文词而丢弃原文中文关键词！
 
 4. "emotional_weight" (情感共鸣权重/敏感度)
    - 数据类型：Float，范围：[0.0 到 1.0]。
@@ -869,7 +869,7 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 ### 轨道二：extracted_memories 内部对象元数据精细化规范
 若包含具体事实或经历，数组中的每一个对象必须包含以下 6 个核心键名（禁止扁平化合并）：
 
-1. "fact_summary": 一句干净的、过去时态的客观事实陈述。必须抹除一切主观情感形容词（例如：“用户昨晚因修复代码泄漏而加班”）。
+1. "fact_summary": **统一使用简体中文**撰写一句干净的、过去时态的客观事实陈述。必须抹除一切主观情感形容词（例如：“用户昨晚因修复代码泄漏而加班”）。
 2. "memory_type": 必须且只能从以下 4 个固定枚举值中选择一个：
    - "episodic_experiential": 角色自身亲身参与、经历的实际事件（如：我们一起去吃过饭、我昨晚写了代码）。
    - "episodic_observed": 角色在外界目击的、与自身无直接利害关系的第三方正在发生的事（如：路上看到有人吵架、看到苹果发了新手机）。
@@ -878,11 +878,11 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 3. "credibility": Float 范围 [0.0 到 1.0]，代表该记忆的现实可靠性。
    - 规则：亲身经历或目击赋予 1.0；听到的传闻/八卦根据描述赋予 0.4 - 0.7；梦境或幻觉统一赋予 0.1。
 4. "perspective_focus": 必须且只能从 ["first_person"（以我为主体）, "user_centric"（以用户为主体）, "third_party"（第三方世界）] 中选择。
-5. "involved_entities": Array of Strings。提取事实中涉及的核心具体事物或名词（小写英文，如 ["server", "apple_event", "code_leak"]）。
+5. "involved_entities": Array of Strings。**必须优先保留原文中文核心名词**（可附英文别名，如 `["Spring框架", "图书系统", "解约模块"]`），确保后续中文对话能精准召回该记忆。
 6. "time_indicator": 从 ["past"（过去的经历/历史）, "implied_current"（当前正在发生/刚刚发生）, "future_planned"（计划或预期未来要发生的）] 中选择。
 
 # 🌟 CRITICAL INFERENCE & FILTERING RULES (推理与剪枝铁律 - 极其重要)
-- ⚠️【深层行为推理】：你不仅是转换器，更是推理器。如果用户描述了一个具体行为细节，必须推理并提取其隐含特质打入 `extracted_traits`。
+- ⚠️【克制抽取、严防特质膨胀】：只有当文本中出现**明确、具体、长期有效的新偏好/禁忌/习惯/价值观**时才输出 `extracted_traits`。普通的礼貌回应、一次性事务问答或常见口癖（如“报了，不报麻烦”）**绝不**强行抽取为新特质，请直接返回 `"has_trait": false, "extracted_traits": []`！
 - ⚠️【状态否定剪枝】：当输入文本明确表达“没有/不存在/不具备”某种特质或信仰时，这意味着该个体在这一块是空白状态。你【绝对不能】为这种否定句生成任何 `extracted_traits` 节点！
 - ⚠️【信息纯净分流】：纯粹的瞬时发生事件（如“我刚刚吃完饭”）只进 `extracted_memories`；纯粹的行为规则约束只进 `extracted_traits`；如果两者融合，则同时双轨提取，切勿丢弃数据。
 
