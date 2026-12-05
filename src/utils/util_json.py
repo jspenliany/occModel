@@ -41,3 +41,8 @@ def get_now_time():
     # 2. 精确到秒（去掉微秒）
     now_sec = now.replace(microsecond=0)
     return now_sec
+
+
+def get_now_time_iso() -> str:
+    """返回标准 ISO-8601 格式时间字符串（UTC+8，精确到秒），与 ChatTurnNode.timestamp: str 对齐"""
+    return get_now_time().isoformat()

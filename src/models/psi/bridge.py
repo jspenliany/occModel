@@ -1,4 +1,6 @@
 # filename: psi_bridge.py
+from datetime import datetime
+from typing import Optional
 from src.models.psi.mood import MoodLayer
 from src.models.psi.personality import PersonalityLayer
 from src.models.psi.emotion_all import OCCEmotionLayer
@@ -44,9 +46,11 @@ class PSI3DGlassBridge:
             self.anger_habit_counter += 1
             if self.anger_habit_counter >= 3:
                 # 观念被习惯改造
-                print(f"\n🔥 [自循环激活] 持续承受折磨（当前即时 Distress: {active_distress:.2f}），触发基因黑化重塑！")
-                # 观念被伤害摧毁：不信任感暴增（宜人性 A 暴跌），焦虑感暴增（神经质 N 暴涨）
-                self.p_layer.dynamic_reshape_trait("A", -0.05)  # 黑化步长稍微加大，方便在短跑测试中肉眼可见
+                logger.info(
+                    f"[自循环激活] 持续承受折磨（当前即时 Distress: {active_distress:.2f}, Anger: {active_anger:.2f}），触发基因微调！"
+                )
+                # 观念被伤害摧毁：不信任感增高（宜人性 A 降），焦虑感增高（神经质 N 升）
+                self.p_layer.dynamic_reshape_trait("A", -0.05)
                 self.p_layer.dynamic_reshape_trait("N", 0.05)
                 self.anger_habit_counter = 0
                 self._recalculate_mood_baseline()
@@ -59,13 +63,29 @@ class PSI3DGlassBridge:
         )
         logger.debug("receive_user_stimulus...end")
 
-    def update_system_clock(self):
-        """系统主时钟：推进心境、情感衰减、信念转化、以及困境结算"""
+    def update_system_clock(
+        self,
+        elapsed_minutes: Optional[float] = None,
+        now: Optional[datetime] = None,
+    ):
+        """系统主时钟：基于真实物理时间 Δt 推进心境回归、差异化情绪指数衰减、信念转化以及困境结算"""
         active_hope = self.e_layer.active_emotions.get("Hope", 0.0)
+        trait_N = self.p_layer.get_trait("N")
+        trait_E = self.p_layer.get_trait("E")
 
-        # 将当前的 短期希望 与 困境状态 压入心情层，计算是否触发放弃
-        self.m_layer.update_decay(current_hope=active_hope, in_hardship=self.in_hardship_flag)
-        self.e_layer.update_decay()
+        # 将当前的短期希望、困境状态与物理时间压入心情层，计算是否触发放弃
+        self.m_layer.update_decay(
+            current_hope=active_hope,
+            in_hardship=self.in_hardship_flag,
+            elapsed_minutes=elapsed_minutes,
+            now=now,
+        )
+        self.e_layer.update_decay(
+            elapsed_minutes=elapsed_minutes,
+            now=now,
+            trait_N=trait_N,
+            trait_E=trait_E,
+        )
 
     # === 🌟 核心新增需求：外界降维打击/权威权威书籍直击灵魂重塑接口 ===
     def trigger_paradigm_shift_event(self, target_trait: str, text: str, target_absolute_value: float):
@@ -179,9 +199,8 @@ class PSI3DGlassBridge:
         bridge = cls.__new__(cls)
         bridge.profession = state_dict["profession"]
         bridge.p_layer = PersonalityLayer.from_dict(state_dict["personality"])
-        bridge.m_layer = MoodLayer.from_dict(state_dict["mood"])
-        bridge.e_layer = OCCEmotionLayer.from_dict(state_dict["emotion"]) # 内部自动处理物理时间衰减！
-        bridge.m_layer.config = bridge.p_layer.config
+        bridge.m_layer = MoodLayer.from_dict(state_dict["mood"], config=bridge.p_layer.config)
+        bridge.e_layer = OCCEmotionLayer.from_dict(state_dict["emotion"])
         bridge.anger_habit_counter = state_dict["anger_habit_counter"]
         bridge.in_hardship_flag = state_dict["in_hardship_flag"]
         bridge.plasticity_speed = 0.015
