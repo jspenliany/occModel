@@ -1,6 +1,7 @@
 ### filename: prompt_renderer.py
 from src.logger_singleton import logger
 from src.pattern.lore_factory import DynamicLoreFactory
+from src.prompts.display_rules import DisplayRuleCalculator
 from dataclasses import asdict
 
 class LLMPromptRenderer:
@@ -574,8 +575,9 @@ class LLMPromptRenderer:
             logger.debug(f"memories_list...size = {len(memories_list)}")
             memory_str = self._format_memories(memories_list)
             logger.debug(f"Interpreting memory list: {memory_str}")
-        # 渲染当前对话者的社交关系契约
+        # 渲染当前对话者的社交关系契约与表里分离社交面具策略 (Phase 3 Display Rules)
         relation_str = self._format_relationship_context(avatar_state)
+        display_strategy = DisplayRuleCalculator.compute(avatar_state)
         # 动态生成能量与标点规则（消除高唤醒状态与感叹号禁令的冲突）
         energy_rule_str = self._format_energy_and_punctuation_rule(avatar_state)
         # get real-person reply style
@@ -594,6 +596,11 @@ Background Core Lore: {core_lore}
 
 ### INTERLOCUTOR & RELATIONAL CONTEXT (当前对话者与社会关系契约)
 {relation_str}
+
+### OUTER EXPRESSION STRATEGY (外显社交面具与表里分离约束 - 必须严格遵守)
+- Social Masking Level: {display_strategy.masking_level} ({display_strategy.strategy_code})
+- {display_strategy.outer_directive}
+- Note: The psychological vectors and OCC spikes below represent your INNER FEELING (内心真实感受). Filter them through this Outer Expression Strategy before speaking.
 
 ### COGNITIVE PERSONALITY ENGINE STATE (PSI-DNA)
 
