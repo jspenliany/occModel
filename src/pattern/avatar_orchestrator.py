@@ -23,14 +23,16 @@ class AvatarOrchestrator:
         self.llm_client = llm_client
         self.model_name = model_name
         self.avatars = {}
-        self.trait_normalizer = TraitNormalizer(llm_client)
-        #获取当前 avatar_orchestrator.py 所在的绝对目录 (即 src/pattern/)
+        self.trait_normalizer = TraitNormalizer(llm_client, model_name=model_name)
+        # 获取当前 avatar_orchestrator.py 所在的绝对目录 (即 src/pattern/)
         current_dir = os.path.dirname(os.path.abspath(__file__))
         # 向上跳两层：src/pattern/ -> src/ -> 项目根目录
         project_root = os.path.abspath(os.path.join(current_dir, "../.."))
-        #拼接指向根目录下的 data/psyche_storage
-        self.storage_dir = os.path.join(project_root, "data", "psyche_storage")
-        #确保目录被自动创建
+        # 尊重传入的 storage_dir：绝对路径直接使用，相对路径锚定到项目根目录
+        self.storage_dir = (
+            storage_dir if os.path.isabs(storage_dir) else os.path.join(project_root, storage_dir)
+        )
+        # 确保目录被自动创建
         os.makedirs(self.storage_dir, exist_ok=True)
 
         logger.info(f"Strict path hydration complete: {self.storage_dir}")
@@ -38,32 +40,36 @@ class AvatarOrchestrator:
     def register_avatar(self, key: str, avatar: PsiAvatar):
         self.avatars[key] = avatar
         avatar.trait_factory = self.trait_normalizer
+        avatar.attach_llm_client(self.llm_client, model_name=self.model_name)
 
     def get_avatar(self, key: str) -> PsiAvatar:
-        if key and self.avatars[key]:
+        if key and key in self.avatars:
             return self.avatars[key]
-        return PsiAvatar("default","intp","default",None, None)
+        return PsiAvatar("default", "INTP-T", "default", None, None, llm_client=self.llm_client, model_name=self.model_name)
 
-    def process_pipeline(self, user_message: str, message_hist: str, speaker_id: str = "unknown_stranger", temperature: float = 0.4) -> dict:
-        """核心批处理流：一键让所有注册的智能体感知外部世界并准备好状态"""
+    def process_pipeline(
+        self,
+        user_message: str,
+        message_hist: str,
+        speaker_id: str = "unknown_stranger",
+        temperature: float = 0.15,
+        user_plans: list | None = None,
+    ) -> dict:
+        """核心批处理流：一键让所有注册的智能体通过统一单点评估感知外部世界并推进状态"""
+        results = {}
         for key, avatar in self.avatars.items():
             logger.info(f"Processing {key} character_name {avatar.get_charactor_name()} profession {avatar.get_profession()}")
             try:
-                # 1. 情感反射阶段：让 LLM 评估当前事件对该角色的 OCC 冲击
-                messages = avatar.get_reflect_payload(message_hist, user_message, speaker_id=speaker_id)
-                response = self.llm_client.chat.completions.create(
-                    model=self.model_name,
-                    messages=messages,
+                results[key] = avatar.appraise_and_update(
+                    user_input=user_message,
+                    context=message_hist,
+                    speaker_id=speaker_id,
+                    user_plans=user_plans,
                     temperature=temperature,
                 )
-                raw_text = response.choices[0].message.content.strip()
-                appraisal_data = extract_and_parse_json(raw_text)
-
-                # 2. 状态内化与时钟演进阶段
-                avatar.apply_appraisal_and_tick(appraisal_data, speaker_id=speaker_id)
-
             except Exception as e:
                 logger.error(f"Error processing emotional reflection for {key}: {e}")
+        return results
 
     def generate_responses(self, context: str, user_message: str, speaker_id: str = "unknown_stranger", temperature: float = 0.4) -> dict:
         """批量生成所有角色的文本回复"""
@@ -82,20 +88,28 @@ class AvatarOrchestrator:
                 responses[key] = f"Generation Error: {e}"
         return responses
 
-    def chat_turn(self, key: str, context: str, user_message: str, speaker_id: str = "unknown_stranger", reflect_tempe: float = 0.15, system_tempe: float = 0.75) -> str:
+    def chat_turn(
+        self,
+        key: str,
+        context: str,
+        user_message: str,
+        speaker_id: str = "unknown_stranger",
+        reflect_tempe: float = 0.15,
+        system_tempe: float = 0.75,
+        user_plans: list | None = None,
+    ) -> str:
         avatar = self.avatars[key]
 
-        # 1. 情感反射阶段：让 LLM 评估当前事件对该角色的 OCC 冲击
-        reflect_payload = avatar.get_reflect_payload(context, user_message, speaker_id=speaker_id, user_plans=[{"plan_id": "p1", "title": "完成版本发布", "importance": 0.8}])
-        response = self.llm_client.chat.completions.create(
-            model=self.model_name, messages=reflect_payload, temperature=reflect_tempe
+        # 1. 统一单点认知评估 + 状态内化 + 物理时钟推进（消灭双脑撕裂与硬编码 user_plans）
+        avatar.appraise_and_update(
+            user_input=user_message,
+            context=context,
+            speaker_id=speaker_id,
+            user_plans=user_plans,
+            temperature=reflect_tempe,
         )
-        appraisal_data = extract_and_parse_json(response.choices[0].message.content.strip())
 
-        # 2. 状态内化与时钟演进阶段（让心理时钟真正 Tick 起来！）
-        avatar.apply_appraisal_and_tick(appraisal_data, speaker_id=speaker_id)
-
-        # 3. 此时基于最新自然衰减、危机结算后的心理状态，生成文本回复（内生议程已在 get_common_chat_payload 内统一收口）
+        # 2. 基于最新物理衰减与刺激结算后的心理状态，生成文本回复
         chat_payload = avatar.get_common_chat_payload(context, user_message, speaker_id=speaker_id)
         chat_response = self.llm_client.chat.completions.create(
             model=self.model_name, messages=chat_payload, temperature=system_tempe

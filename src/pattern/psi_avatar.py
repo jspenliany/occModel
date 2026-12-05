@@ -20,7 +20,16 @@ import copy
 class PsiAvatar:
     """封装 PSI 引擎与 Prompt 渲染器，对外暴露统一的生命周期接口"""
 
-    def __init__(self, character_name: str, mbti: str, profession: str, lore_factory, trait_factory):
+    def __init__(
+        self,
+        character_name: str,
+        mbti: str,
+        profession: str,
+        lore_factory,
+        trait_factory,
+        llm_client=None,
+        model_name: str = "google/gemma-4-31b-it",
+    ):
         self.character_name = character_name
         self.profession = profession
 
@@ -36,32 +45,78 @@ class PsiAvatar:
         self.core_memories: list[CoreMemoryNode] = []
         self.message_history = AvatarChatHistory()
         self.appraiser = CognitiveAppraiser(
-            model_name="google/gemma-4-31b-it",
+            model_name=model_name,
             ocean=self.engine.p_layer.ocean,
+            llm_client=llm_client,
+            enable_llm=(llm_client is not None),
         )
 
-    def get_reflect_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger",user_plans: list | None = None) -> list:
-        """生成用于让大模型评估情感冲击（OCC Delta）的请求 Payload"""
+    def attach_llm_client(self, llm_client, model_name: str | None = None) -> None:
+        """为内置统一认知评估器挂载 LLM 客户端，避免降级为纯关键词规则或双脑分裂"""
+        if llm_client is not None:
+            self.appraiser.llm_client = llm_client
+            self.appraiser.enable_llm = True
+        if model_name:
+            self.appraiser.model_name = model_name
+
+    def _build_appraisal_character_context(self, speaker_id: str) -> str:
+        """构建注入统一认知评估器的角色背景与关系契约锚点"""
         current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
-        # 收到用户消息时评估（默认直接返回与 PSI3DGlassBridge 100% 兼容的 8 维 OCC 字典）
+        mbti = current_state.get("mbti", "UNKNOWN")
+        ocean_dna = current_state.get("ocean_dna", {})
+        core_lore = (
+            self.renderer.lore_factory.create_core_lore(self.profession, mbti, ocean_dna)
+            if self.renderer.lore_factory is not None
+            else f"A professional {self.profession}."
+        )
+        rel_str = self.renderer._format_relationship_context(current_state)
+        return (
+            f"- 角色名: {self.character_name} ({self.profession}, {mbti})\n"
+            f"- 核心背景: {core_lore}\n"
+            f"- 当前说话人关系契约:\n{rel_str}"
+        )
+
+    def appraise_and_update(
+        self,
+        user_input: str,
+        context: str = "",
+        speaker_id: str = "unknown_stranger",
+        user_plans: list | None = None,
+        elapsed_minutes: float | None = None,
+        now: datetime | None = None,
+        temperature: float = 0.15,
+    ) -> dict:
+        """
+        Phase 1 统一单点评估与状态内化主入口（彻底消灭双脑评估撕裂）：
+        1. 单次调用 CognitiveAppraiser.appraise() 同步产出 OCC 刺激 + 语用潜台词 + 动机/目标树更新；
+        2. 将同一份调制后的 OCC 字典直接写入 PSI3DGlassBridge 并按真实物理时间推进时钟。
+        """
+        character_context = self._build_appraisal_character_context(speaker_id=speaker_id)
         occ_appraisal = self.appraiser.appraise(
             user_input=user_input,
             user_plans=user_plans,
-            include_autonomous_meta=True
+            elapsed_minutes=elapsed_minutes,
+            include_autonomous_meta=True,
+            context=context,
+            character_context=character_context,
+            now=now,
+            temperature=temperature,
         )
-        logger.debug(f"8 维 OCC 字典...occ_appraisal : {occ_appraisal}")
-        auto_state = occ_appraisal.get("_autonomous_state", {})
-        motive_plan_delta_block = (
-            "### MOTIVE & PLAN INCREMENTAL UPDATE (目标树与动力槽增量同步)\n"
-            f"- 本轮动机冲击增量: {auto_state.get('raw_drive_impacts', {})}\n"
-            f"- 目标树状态快照: {auto_state.get('plan_tree', {})}\n"
-            f"- 涌现子目标: {auto_state.get('emergent_subgoal')}"
+        logger.debug(f"统一单点 OCC 评估结果: {occ_appraisal}")
+        self.apply_appraisal_and_tick(
+            occ_appraisal,
+            speaker_id=speaker_id,
+            elapsed_minutes=elapsed_minutes,
+            now=now,
         )
-        # 导出可拼接到下游角色 System Prompt 的内生动机与当前自我议程片段
+        return occ_appraisal
+
+    def get_reflect_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger",user_plans: list | None = None) -> list:
+        """兼容旧调用方的 Payload 生成接口（推荐使用 appraise_and_update 统一单点评估）"""
+        current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
         agenda_prompt_block = self.appraiser.render_autonomous_agenda_prompt()
-        logger.debug(f"内生动机...agenda_prompt_block : {agenda_prompt_block}")
-        reflect_prompt = self.renderer.render_reflect_prompt(current_state,agenda_prompt_block,motive_plan_delta_block=motive_plan_delta_block)
-        logger.debug(f"get_reflect_payload  reflect_prompt: {reflect_prompt}")
+        reflect_prompt = self.renderer.render_reflect_prompt(current_state, agenda_prompt_block)
+        logger.debug(f"get_reflect_payload reflect_prompt: {reflect_prompt}")
         return [
             ChatCompletionSystemMessageParam(role="system", content=reflect_prompt),
             ChatCompletionUserMessageParam(
@@ -82,18 +137,27 @@ class PsiAvatar:
             ),
         ]
 
-    def apply_appraisal_and_tick(self, appraisal_data: dict, speaker_id: str = "unknown_stranger"):
-        """内化刺激并推进心理时钟；若人格发生习惯黑化，同步重校准动机槽"""
+    def apply_appraisal_and_tick(
+        self,
+        appraisal_data: dict,
+        speaker_id: str = "unknown_stranger",
+        elapsed_minutes: float | None = None,
+        now: datetime | None = None,
+    ):
+        """内化刺激并按真实物理时间推进心理时钟；若人格发生微调，同步重校准动机槽"""
+        # 先按真实物理时间衰减旧情绪与心境，再叠加本轮新刺激（避免刚产生的新情绪立刻被扣减）
+        self.engine.update_system_clock(elapsed_minutes=elapsed_minutes, now=now)
+
         old_ocean = dict(self.engine.p_layer.ocean)
         self.engine.receive_user_stimulus(appraisal_data, speaker_id=speaker_id)
-        self.engine.update_system_clock()
 
         # 若本轮触发了人格微调，同步刷新 PSI 动机槽的人格敏感度权重
         if self.engine.p_layer.ocean != old_ocean:
             self.appraiser.motive_tank.calibrate_by_ocean(self.engine.p_layer.ocean)
 
     def tick_idle(self, elapsed_minutes: float | None = None, now: datetime | None = None) -> dict:
-        """供外部定时心跳调用的静默期推进接口，返回是否主动发起对话及开场意图"""
+        """供外部定时心跳调用的静默期推进接口：同步推进情绪/心境物理衰减与内生动机漂移"""
+        self.engine.update_system_clock(elapsed_minutes=elapsed_minutes, now=now)
         return self.appraiser.tick_idle_and_propose(elapsed_minutes=elapsed_minutes, now=now)
 
     def record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
