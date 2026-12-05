@@ -24,24 +24,26 @@ class DynamicLoreFactory:
     @classmethod
     def create_core_lore(cls, profession: str, mbti_type: str, ocean_dna: dict) -> str:
         """
-        核心熔炼方法：将【真实职业】与【先天特征描述】完美融合成大模型无冲突的提示词
+        核心熔炼方法（Phase 3 升级）：
+        优先由实时连续 OCEAN 基因动态推导认知风格象限与情绪坚韧度，
+        避免人格长期演化后底层 OCEAN 数值与静态 MBTI 四字母标签脱节。
         """
-        mbti_upper = mbti_type.upper().strip()
-        if len(mbti_upper) >= 4:
-            if mbti_upper[1] == 'N':
-                # 直觉型看第 3 位 (NT / NF)
-                quadrant = mbti_upper[1:3]
+        if ocean_dna and all(k in ocean_dna for k in ("O", "C", "A")):
+            is_intuitive = float(ocean_dna["O"]) >= 0.50
+            if is_intuitive:
+                quadrant = "NF" if float(ocean_dna["A"]) >= 0.50 else "NT"
             else:
-                # 感觉型(S)看第 2 位和第 4 位 (SP / SJ)
-                quadrant = mbti_upper[1] + mbti_upper[3]
+                quadrant = "SJ" if float(ocean_dna["C"]) >= 0.50 else "SP"
         else:
-            quadrant = "NT"  # 兜底
+            mbti_upper = (mbti_type or "").upper().strip()
+            if len(mbti_upper) >= 4:
+                quadrant = mbti_upper[1:3] if mbti_upper[1] == "N" else (mbti_upper[1] + mbti_upper[3])
+            else:
+                quadrant = "NT"
+            if quadrant not in cls.COGNITIVE_STYLE_MAP:
+                quadrant = "NT"
 
-            # 再次兜底检查，若字符串不合法依然退回 NT
-        if quadrant not in cls.COGNITIVE_STYLE_MAP:
-            quadrant = "NT"
-
-            # 提取动态认知风格
+        # 提取动态认知风格
         cognitive_desc = cls.COGNITIVE_STYLE_MAP[quadrant]
 
         # 2. 动态检测“职业与人格”的冲突带来的内耗特征（利用大五人格的宜人性和外倾性）

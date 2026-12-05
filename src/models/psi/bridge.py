@@ -17,8 +17,9 @@ class PSI3DGlassBridge:
         self.m_layer = MoodLayer(self.p_layer.config,base_valence=init_v, base_arousal=init_a)
         self.e_layer = OCCEmotionLayer()
 
-        # 习惯闭环累积器
+        # 习惯闭环累积器（Phase 3：双向人格可塑性——负向磨损 + 正向疗愈）
         self.anger_habit_counter = 0
+        self.positive_healing_counter = 0
         self.plasticity_speed = 0.015
 
         # 标志当前环境是否属于极端困境
@@ -36,22 +37,33 @@ class PSI3DGlassBridge:
         # 第一步：计算即时爆发（内部已挂载观念强化滤网）
         self.e_layer.calculate_occ_spikes(appraisal_data, self.p_layer, self.m_layer, speaker_id=speaker_id)
 
-        # 第二步：【行为->习惯->观念的自循环】
-        # 🌟 优化：无论是针对当前刺激源的愤怒(Anger)还是深深的无力悲伤(Distress)突破 0.5，都会高频累积为黑化习惯
+        # 第二步：【行为->习惯->观念的双向自循环（负向磨损 + 正向疗愈）】
         speaker_emotions = self.e_layer.get_emotions_for_speaker(speaker_id)
         active_anger = speaker_emotions.get("Anger", 0.0)
         active_distress = speaker_emotions.get("Distress", 0.0)
-        # 检测爆发出的愤怒，如果累积成高频冲突习惯，反向污染底层观念（使其变毒舌A降、焦虑N升）
+        active_gratitude = speaker_emotions.get("Gratitude", 0.0)
+        active_joy = speaker_emotions.get("Joy", 0.0)
+
         if active_anger > 0.5 or active_distress > 0.5:
             self.anger_habit_counter += 1
+            self.positive_healing_counter = 0
             if self.anger_habit_counter >= 3:
-                # 观念被习惯改造
                 logger.info(
-                    f"[自循环激活] 持续承受折磨（当前即时 Distress: {active_distress:.2f}, Anger: {active_anger:.2f}），触发基因微调！"
+                    f"[双向自循环-负向磨损] 持续承受高强度负面冲击 (Distress={active_distress:.2f}, Anger={active_anger:.2f})，触发防御性人格微调"
                 )
-                # 观念被伤害摧毁：不信任感增高（宜人性 A 降），焦虑感增高（神经质 N 升）
-                self.p_layer.dynamic_reshape_trait("A", -0.05)
-                self.p_layer.dynamic_reshape_trait("N", 0.05)
+                self.p_layer.dynamic_reshape_trait("A", -0.02)
+                self.p_layer.dynamic_reshape_trait("N", 0.02)
+                self.anger_habit_counter = 0
+                self._recalculate_mood_baseline()
+        elif (active_gratitude > 0.5 or active_joy > 0.5) and active_anger < 0.2 and active_distress < 0.2:
+            self.positive_healing_counter += 1
+            if self.positive_healing_counter >= 4:
+                logger.info(
+                    f"[双向自循环-正向疗愈] 持续获得稳定正向共鸣 (Gratitude={active_gratitude:.2f}, Joy={active_joy:.2f})，触发安全感修复微调"
+                )
+                self.p_layer.dynamic_reshape_trait("A", 0.015)
+                self.p_layer.dynamic_reshape_trait("N", -0.015)
+                self.positive_healing_counter = 0
                 self.anger_habit_counter = 0
                 self._recalculate_mood_baseline()
         # 第三步：【人际关系动态升温与磨损演化】
@@ -158,6 +170,7 @@ class PSI3DGlassBridge:
             "mood": self.m_layer.to_dict(),
             "emotion": self.e_layer.to_dict(),
             "anger_habit_counter": self.anger_habit_counter,
+            "positive_healing_counter": self.positive_healing_counter,
             "in_hardship_flag": self.in_hardship_flag
         }
 
@@ -172,6 +185,7 @@ class PSI3DGlassBridge:
 
             # 2. 恢复标志位与习惯演进计数器
             self.anger_habit_counter = payload.get("anger_habit_counter", self.anger_habit_counter)
+            self.positive_healing_counter = payload.get("positive_healing_counter", self.positive_healing_counter)
             self.in_hardship_flag = payload.get("in_hardship_flag", self.in_hardship_flag)
 
             # 3. 递归驱动子层级的反序列化重载
@@ -201,7 +215,8 @@ class PSI3DGlassBridge:
         bridge.p_layer = PersonalityLayer.from_dict(state_dict["personality"])
         bridge.m_layer = MoodLayer.from_dict(state_dict["mood"], config=bridge.p_layer.config)
         bridge.e_layer = OCCEmotionLayer.from_dict(state_dict["emotion"])
-        bridge.anger_habit_counter = state_dict["anger_habit_counter"]
-        bridge.in_hardship_flag = state_dict["in_hardship_flag"]
+        bridge.anger_habit_counter = state_dict.get("anger_habit_counter", 0)
+        bridge.positive_healing_counter = state_dict.get("positive_healing_counter", 0)
+        bridge.in_hardship_flag = state_dict.get("in_hardship_flag", False)
         bridge.plasticity_speed = 0.015
         return bridge
