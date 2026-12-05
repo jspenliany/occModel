@@ -2,10 +2,55 @@ import os,json
 from concurrent.futures import Future, ThreadPoolExecutor
 from src.models.psi.trait import TraitNormalizer
 from src.pattern.psi_avatar import PsiAvatar
+from src.prompts.display_rules import DisplayRuleCalculator
 from src.logger_singleton import logger
 from src.utils.util_json import extract_and_parse_json
 from datetime import datetime
-import zoneinfo
+from zoneinfo import ZoneInfo
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+
+
+class MessageDebouncer:
+    """
+    Phase 3 消息防抖聚合器：
+    将同一 (avatar_key, speaker_id) 在短时间窗口内连发的多条碎片消息聚合为单次完整输入，
+    避免用户刷屏 3 句短消息误触发 3 次心理时钟衰减。
+    """
+
+    def __init__(self, window_seconds: float = 3.0):
+        self.window_seconds = max(0.0, float(window_seconds))
+        self._buffers: dict[tuple[str, str], list[str]] = {}
+        self._last_ts: dict[tuple[str, str], datetime] = {}
+
+    def push(self, avatar_key: str, speaker_id: str, text: str, now: datetime | None = None) -> None:
+        clean = (text or "").strip()
+        if not clean:
+            return
+        k = (avatar_key, speaker_id or "unknown_stranger")
+        self._buffers.setdefault(k, []).append(clean)
+        self._last_ts[k] = now or datetime.now(SHANGHAI_TZ)
+
+    def flush_if_ready(
+        self,
+        avatar_key: str,
+        speaker_id: str,
+        now: datetime | None = None,
+        force: bool = False,
+    ) -> str | None:
+        k = (avatar_key, speaker_id or "unknown_stranger")
+        msgs = self._buffers.get(k)
+        if not msgs:
+            return None
+        ref_now = now or datetime.now(SHANGHAI_TZ)
+        last_dt = self._last_ts.get(k, ref_now)
+        elapsed = max(0.0, (ref_now - last_dt).total_seconds())
+        if force or elapsed >= self.window_seconds:
+            combined = "\n".join(msgs)
+            self._buffers.pop(k, None)
+            self._last_ts.pop(k, None)
+            return combined
+        return None
 
 class DateTimeEncoder(json.JSONEncoder):
     """
@@ -26,12 +71,14 @@ class AvatarOrchestrator:
         model_name="google/gemma-4-31b-it",
         storage_dir="data/psyche_storage",
         enable_async_consolidation: bool = True,
+        debounce_window_seconds: float = 3.0,
     ):
         self.llm_client = llm_client
         self.model_name = model_name
         self.avatars = {}
         self.trait_normalizer = TraitNormalizer(llm_client, model_name=model_name)
         self.enable_async_consolidation = enable_async_consolidation
+        self.debouncer = MessageDebouncer(window_seconds=debounce_window_seconds)
         self._consolidation_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="psi-consolidate")
         self._pending_futures: list[Future] = []
         # 获取当前 avatar_orchestrator.py 所在的绝对目录 (即 src/pattern/)
@@ -136,6 +183,86 @@ class AvatarOrchestrator:
             self._submit_async_consolidation(avatar, user_message, reply_text, speaker_id)
 
         return reply_text
+
+    def chat_turn_with_rhythm(
+        self,
+        key: str,
+        context: str,
+        user_message: str,
+        speaker_id: str = "unknown_stranger",
+        reflect_tempe: float = 0.15,
+        system_tempe: float = 0.75,
+        user_plans: list | None = None,
+    ) -> dict:
+        """带拟真节律与表里分离元数据的对话入口，供前端/聊天网关还原打字延迟与气泡节奏"""
+        reply_text = self.chat_turn(
+            key=key,
+            context=context,
+            user_message=user_message,
+            speaker_id=speaker_id,
+            reflect_tempe=reflect_tempe,
+            system_tempe=system_tempe,
+            user_plans=user_plans,
+        )
+        avatar = self.avatars[key]
+        state = avatar.engine.get_current_avatar_state(speaker_id=speaker_id)
+        strategy = DisplayRuleCalculator.compute(state)
+        return {
+            "reply": reply_text,
+            "masking_level": strategy.masking_level,
+            "strategy_code": strategy.strategy_code,
+            "suggested_delay_seconds": strategy.suggested_delay_seconds,
+            "bubble_mode": strategy.bubble_mode,
+        }
+
+    def tick_idle_all(
+        self,
+        elapsed_minutes: float | None = None,
+        now: datetime | None = None,
+    ) -> dict:
+        """批量推进所有注册虚拟人的静默物理时钟，返回各自的主动发起对话提案"""
+        proposals = {}
+        for key, avatar in self.avatars.items():
+            proposals[key] = avatar.tick_idle(elapsed_minutes=elapsed_minutes, now=now)
+        return proposals
+
+    def proactive_chat_if_needed(
+        self,
+        key: str,
+        target_speaker_id: str = "unknown_stranger",
+        elapsed_minutes: float | None = None,
+        now: datetime | None = None,
+        system_tempe: float = 0.75,
+    ) -> dict:
+        """
+        Phase 3 静默心跳主动搭话闭环：
+        1. 推进物理时钟与内生动机槽；
+        2. 若触发主动开口冲动 (should_initiate_chat=True) 且配置了 llm_client，
+           自动基于 proactive_opening_hint 生成自然开场消息并写入历史。
+        """
+        avatar = self.avatars[key]
+        proposal = avatar.tick_idle(elapsed_minutes=elapsed_minutes, now=now)
+        if not proposal.get("should_initiate_chat"):
+            return {"initiated": False, "proposal": proposal, "message": None}
+
+        opening_hint = proposal.get("proactive_opening_hint") or "自然地找对方打个招呼聊聊天。"
+        if self.llm_client is None:
+            return {"initiated": True, "proposal": proposal, "message": opening_hint}
+
+        proactive_trigger = (
+            f"[PROACTIVE INITIATION TRIGGER - DO NOT MENTION THIS SYSTEM NOTE]: "
+            f"You have been idle for {proposal.get('elapsed_minutes', 0)} minutes and feel an inner impulse to reach out. "
+            f"Opening direction: {opening_hint}. Initiate a natural, brief message to the interlocutor."
+        )
+        payload = avatar.get_common_chat_payload(
+            context="", user_input=proactive_trigger, speaker_id=target_speaker_id
+        )
+        resp = self.llm_client.chat.completions.create(
+            model=self.model_name, messages=payload, temperature=system_tempe
+        )
+        opening_msg = resp.choices[0].message.content.strip()
+        avatar.message_history.add_assistant_message(opening_msg)
+        return {"initiated": True, "proposal": proposal, "message": opening_msg}
 
     def _submit_async_consolidation(
         self, avatar: PsiAvatar, user_message: str, reply_text: str, speaker_id: str
