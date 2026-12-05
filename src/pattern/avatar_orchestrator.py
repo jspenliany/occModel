@@ -1,4 +1,5 @@
 import os,json
+from concurrent.futures import Future, ThreadPoolExecutor
 from src.models.psi.trait import TraitNormalizer
 from src.pattern.psi_avatar import PsiAvatar
 from src.logger_singleton import logger
@@ -18,12 +19,21 @@ class DateTimeEncoder(json.JSONEncoder):
         return super().default(obj)
 
 class AvatarOrchestrator:
-    """管理多个数字生命，统一驱动流水线"""
-    def __init__(self, llm_client, model_name="google/gemma-4-31b-it", storage_dir="data/psyche_storage"):
+    """管理多个数字生命，统一驱动流水线与异步特质/记忆巩固"""
+    def __init__(
+        self,
+        llm_client,
+        model_name="google/gemma-4-31b-it",
+        storage_dir="data/psyche_storage",
+        enable_async_consolidation: bool = True,
+    ):
         self.llm_client = llm_client
         self.model_name = model_name
         self.avatars = {}
         self.trait_normalizer = TraitNormalizer(llm_client, model_name=model_name)
+        self.enable_async_consolidation = enable_async_consolidation
+        self._consolidation_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="psi-consolidate")
+        self._pending_futures: list[Future] = []
         # 获取当前 avatar_orchestrator.py 所在的绝对目录 (即 src/pattern/)
         current_dir = os.path.dirname(os.path.abspath(__file__))
         # 向上跳两层：src/pattern/ -> src/ -> 项目根目录
@@ -109,14 +119,59 @@ class AvatarOrchestrator:
             temperature=reflect_tempe,
         )
 
-        # 2. 基于最新物理衰减与刺激结算后的心理状态，生成文本回复
+        # 2. 基于最新物理衰减与刺激结算后的心理状态，生成文本回复（自动使用标准多轮 messages + Top-K 相关特质/记忆）
         chat_payload = avatar.get_common_chat_payload(context, user_message, speaker_id=speaker_id)
         chat_response = self.llm_client.chat.completions.create(
             model=self.model_name, messages=chat_payload, temperature=system_tempe
         )
         reply_text = chat_response.choices[0].message.content.strip()
         avatar.record_chat_turn(user_message, reply_text, speaker_id=speaker_id)
+
+        # 3. 异步双轨特质与情感记忆巩固（不阻塞主对话延迟）
+        if (
+            self.enable_async_consolidation
+            and self.llm_client is not None
+            and avatar.should_consolidate_turn(user_message, speaker_id=speaker_id)
+        ):
+            self._submit_async_consolidation(avatar, user_message, reply_text, speaker_id)
+
         return reply_text
+
+    def _submit_async_consolidation(
+        self, avatar: PsiAvatar, user_message: str, reply_text: str, speaker_id: str
+    ) -> Future:
+        """向后台线程池提交双轨抽取与情感记忆巩固任务，并清理已完成句柄"""
+        self._pending_futures = [f for f in self._pending_futures if not f.done()]
+
+        def _worker():
+            try:
+                return avatar.consolidate_turn(
+                    user_input=user_message,
+                    assistant_reply=reply_text,
+                    speaker_id=speaker_id,
+                )
+            except Exception as exc:
+                logger.error(f"Async consolidation failed for {avatar.character_name}: {exc}")
+                return "error"
+
+        fut = self._consolidation_executor.submit(_worker)
+        self._pending_futures.append(fut)
+        return fut
+
+    def wait_for_consolidation(self, timeout: float | None = 10.0) -> None:
+        """等待所有在途异步巩固任务完成（供单元测试或优雅停机调用）"""
+        for fut in list(self._pending_futures):
+            try:
+                fut.result(timeout=timeout)
+            except Exception as exc:
+                logger.error(f"Consolidation future error: {exc}")
+        self._pending_futures.clear()
+
+    def shutdown(self, wait: bool = True) -> None:
+        """关闭后台巩固线程池"""
+        if wait:
+            self.wait_for_consolidation()
+        self._consolidation_executor.shutdown(wait=wait)
 
     def append_trait(self, key: str, trait_text: str,trait_temp=0.15) -> dict:
         """添加特质"""

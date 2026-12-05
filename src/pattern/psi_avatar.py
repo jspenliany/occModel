@@ -775,7 +775,7 @@ class PsiAvatar:
 
                 self.message_history.load_history(hydrated_history)
 
-            logger.info(f"Avatar [{self.character_name}] state and personality metadata successfully reloaded.")
+            logger.info(f"Avatar [{self.character_name}] state and personality metadata successfully reloaded. okay")
         except Exception as e:
             logger.error(f"Critical error while loading avatar state for {self.character_name}: {e}")
             raise e
