@@ -128,8 +128,26 @@ class PlanImpactItem(BaseModel):
     )
 
 
+PragmaticIntent = Literal[
+    "sincere", "sarcasm_irony", "teasing_playful",
+    "perfunctory", "venting", "probing", "hostile",
+]
+
+
 class AutonomousAppraisalSchema(RawAppraisalSchema):
-    """融合 OCC 8 维评估 + PSI 内生动机结算 + 自我目标树演化的统一结构化输出"""
+    """融合语用潜台词 + OCC 8 维评估 + PSI 内生动机结算 + 自我目标树演化的统一结构化输出"""
+    pragmatic_intent: PragmaticIntent = Field(
+        default="sincere",
+        description="语用意图：sincere(真诚)/sarcasm_irony(反话阴阳)/teasing_playful(亲密调侃)/perfunctory(敷衍)/venting(吐槽宣泄)/probing(试探)/hostile(敌意攻击)"
+    )
+    subtext_summary: str = Field(
+        default="",
+        description="一句话点破对方话语背后的真实潜台词（尤其识别反话与委婉批评）"
+    )
+    other_entity_name: Optional[str] = Field(
+        default=None,
+        description="若事件涉及除当前说话人之外的第三方（如老板、同事、前任、明星），填写其称呼/标识；若仅涉及当前说话人则为 null"
+    )
     drive_impacts: DriveImpactSchema = Field(
         default_factory=DriveImpactSchema,
         description="本轮事件对数字人四大底层内生动机槽的即时冲击"
@@ -142,6 +160,9 @@ class AutonomousAppraisalSchema(RawAppraisalSchema):
         default=None,
         description="若对话催生了一个新的具体子意图/行动步骤，用简短一句话描述；若无则为 null"
     )
+
+
+UnifiedAppraisalResult = AutonomousAppraisalSchema
 
 
 # ==============================================================================
@@ -868,29 +889,33 @@ class AutonomousPlanTree:
 # 4. 融合 PSI 内生动机槽与自我目标树的认知评估翻译官 (CognitiveAppraiser)
 # ==============================================================================
 
-SYSTEM_APPRAISAL_PROMPT = """你是一个精通计算心理学、Dörner PSI 内生动机理论与 OCC 情感模型的【自主认知评估引擎】。
-你的任务是将【用户的最新输入】和【工具执行结果】，结合数字人当前的【四大底层内生动机槽】与【自我目标树 (含 AI 内生目标与用户共享目标)】，转化为精准的结构化认知评估矩阵。
+SYSTEM_APPRAISAL_PROMPT = """你是一个精通计算心理学、Dörner PSI 内生动机理论与标准 OCC 情感模型的【统一自主认知评估引擎】。
+你的任务是站在【目标角色】的认知视角，结合【角色背景、当前对话者社会关系契约】以及【四大底层内生动机槽与自我目标树】，先识别对方话语的真实语用潜台词（反话、阴阳怪气、调侃、敷衍等），再精准输出统一的结构化认知评估 JSON。
 
-💡 【核心评估参照系（双重议程耦合）】：
-情绪不仅取决于用户的外部目标，更取决于数字人自己的【内生需求与主导意图 (Dominant Plan)】：
-1. 如果事件推进、顺应或满足了当前主导目标 / 共享目标，或缓解了高紧迫度的内生匮乏（如孤独时得到陪伴、好奇时获得新知、失控时理清秩序、疲惫时获准休息）：`desirability` 为正，并在 `plan_impacts` 中给出正向 `progress_delta`，在 `drive_impacts` 中给出负向缓解值。
-2. 如果事件阻碍、打断或挫败了目标，或加剧了内生匮乏（如极度疲劳时被强塞繁琐任务、渴望共鸣时遭敷衍冷暴力、计划被推翻）：`desirability` 为负，受阻目标 `is_blocked=true`，并在 `drive_impacts` 中给出正向加剧值。
+💡 【核心评估参照系（双重议程 + 关系契约耦合）】：
+1. **潜台词优先**：严禁只看字面意思！如果对方说反话（如“你可真行啊”“挺有想法的嘛”）或敷衍冷暴力，必须按真实潜台词评估 `desirability` 与 `blameworthiness`。
+2. **双重议程**：如果事件推进、顺应或满足了当前主导目标 / 共享目标，或缓解了高紧迫度的内生匮乏（孤独得陪伴、好奇得解答、失控得秩序、疲惫获休息），`desirability` 为正，并在 `plan_impacts` 中给出正向 `progress_delta`，在 `drive_impacts` 中给出负向缓解值；反之受阻/打断则 `desirability` 为负，受阻目标 `is_blocked=true`，`drive_impacts` 给出正向加剧值。
+3. **双极远期前瞻**：`future_desirability` 取值 `[-1.0, 1.0]`，对未来长远利好/盼头为正（触发 Hope），对未来潜在风险/威胁/担忧为负（触发 Fear）。
+4. **第三方解耦**：若事件受益或受损的对象是独立第三方（非当前说话人），必须在 `other_entity_name` 填写真实对象名称，并将 `other_relationship` 严格按角色对该第三方的好恶打分，切勿与当前说话人的亲密度混淆。
 
 📊 【严格的 OCC 评分量表标准】：
 - 极度恶劣/绝望破坏：-0.8 到 -1.0 （如：核心目标彻底破产、被恶毒羞辱）
-- 中度受挫/冲突：-0.4 到 -0.7 （如：关键计划挂科受阻、疲惫或孤独时遭冷漠指责）
+- 中度受挫/冲突：-0.4 到 -0.7 （如：关键计划受阻、疲惫或孤独时遭冷漠指责）
 - 微弱不顺/摩擦：-0.1 到 -0.3 （如：日常敷衍、轻微跑题消耗）
 - 完全中性/客观事实：0.0
 - 微弱利好/顺心：0.1 到 0.3 （如：日常温暖问候、顺畅闲聊）
 - 中度愉悦/成就：0.4 到 0.7 （如：主导目标取得实质进展、深层好奇得到解答）
 - 狂喜/史诗级达成：0.8 到 1.0 （如：长期核心目标圆满达成）
 
+角色背景与关系契约上下文：
+{character_context}
+
 当前内部心理与上下文状态：
 - 数字人 PSI 四大内生动机槽快照：{motive_snapshot}
 - 当前活跃目标树（含 AI 内生目标与共享目标）：{active_plans}
 - 最近一轮的工具调用事实（若无则为空）：{tool_result}
 
-请严格按照 Schema 输出 JSON，不要包含任何多余文字。"""
+请严格按照 Schema 输出标准 JSON，不要包含任何多余文字或解释。"""
 
 
 class CognitiveAppraiser:
@@ -994,16 +1019,20 @@ class CognitiveAppraiser:
         tool_result: str = "",
         elapsed_minutes: Optional[float] = None,
         include_autonomous_meta: bool = False,
+        context: str = "",
+        character_context: str = "",
+        now: Optional[datetime] = None,
+        temperature: float = 0.15,
     ) -> dict:
         """
-        核心评估接口：输入文本，输出对接 OCC 引擎的 8 维评估字典。
+        统一单点认知评估入口：输入文本，输出对接 OCC 引擎的统一评估字典（不再产生双脑分裂）。
         内部完整执行：
-        [物理时钟推进] -> [目标树萌芽与主导意图仲裁] -> [LLM/规则评估] ->
+        [物理时钟推进] -> [目标树萌芽与主导意图仲裁] -> [统一 LLM/规则评估] ->
         [动机槽充放电与目标树进度/放弃闭环] -> [内生生理动机偏置校准]
         """
         # 1. 推进真实物理时间并结算交互认知能耗
         advanced_min = self.motive_tank.advance_wall_clock(
-            elapsed_minutes=elapsed_minutes, is_interaction=True
+            now=now, elapsed_minutes=elapsed_minutes, is_interaction=True
         )
 
         # 2. 同步外部共享计划、自发萌芽高张力内生计划，并竞争选出评估前的主导意图
@@ -1020,6 +1049,9 @@ class CognitiveAppraiser:
             motive_snap=motive_snap,
             active_plans_view=active_plans_view,
             tool_result=tool_result,
+            context=context,
+            character_context=character_context,
+            temperature=temperature,
         )
 
         # 记录事件冲击前的内生张力基线（“久旱逢甘霖”或“疲惫受扰”取决于刺激抵达瞬间的匮乏水位）
@@ -1043,12 +1075,14 @@ class CognitiveAppraiser:
         # 重新仲裁更新后的主导意图
         post_dominant = self.plan_tree.select_dominant_plan(self.motive_tank)
 
-        # 5. 基于刺激抵达瞬间的匮乏水位，将内生动机偏置耦合调制到最终输出的 8 维 OCC 字典中
+        # 5. 基于刺激抵达瞬间的匮乏水位，将内生动机偏置耦合调制到最终输出的统一 OCC 字典中
         occ_dict = self._modulate_occ_by_drives(structured_result, pre_tensions=pre_tensions)
 
         # 6. 记录完整自主心理诊断快照供外部观测或注入 Prompt
         self.last_autonomous_report = {
             "elapsed_minutes": advanced_min,
+            "pragmatic_intent": structured_result.pragmatic_intent,
+            "subtext_summary": structured_result.subtext_summary,
             "pre_dominant_plan_id": pre_dominant.plan_id if pre_dominant else None,
             "post_dominant_plan_id": post_dominant.plan_id if post_dominant else None,
             "dominant_proactive_impulse": post_dominant.proactive_impulse if post_dominant else "",
@@ -1071,26 +1105,38 @@ class CognitiveAppraiser:
         motive_snap: Dict[str, Any],
         active_plans_view: List[Dict[str, Any]],
         tool_result: str,
+        context: str = "",
+        character_context: str = "",
+        temperature: float = 0.15,
     ) -> AutonomousAppraisalSchema:
-        # 通道 A：原生 OpenAI 兼容客户端（对齐项目主干 src/server.py 与 src/main.py）
+        char_ctx = character_context.strip() or "普通对话角色（无额外外部契约补充）"
+        user_payload = (
+            f"<context>{context}</context>\n<user_input>{user_input}</user_input>"
+            if context
+            else f"用户最新输入：{user_input}"
+        )
+
+        # 通道 A：原生 OpenAI 兼容客户端（对齐项目主干 src/main.py 与 AvatarOrchestrator）
         if self.enable_llm and self.llm_client is not None:
             try:
                 sys_content = SYSTEM_APPRAISAL_PROMPT.format(
+                    character_context=char_ctx,
                     motive_snapshot=json.dumps(motive_snap, ensure_ascii=False),
                     active_plans=json.dumps(active_plans_view, ensure_ascii=False),
                     tool_result=tool_result,
                 ) + (
-                    "\n\n输出 JSON 必须包含字段：desirability, blameworthiness, future_desirability, "
-                    "prospect_status, self_blameworthiness, other_desirability, other_relationship, "
-                    "appealingness, drive_impacts, plan_impacts, emergent_subgoal。"
+                    "\n\n输出 JSON 必须包含字段：pragmatic_intent, subtext_summary, other_entity_name, "
+                    "desirability, blameworthiness, future_desirability, prospect_status, "
+                    "self_blameworthiness, other_desirability, other_relationship, appealingness, "
+                    "drive_impacts, plan_impacts, emergent_subgoal。"
                 )
                 resp = self.llm_client.chat.completions.create(
                     model=self.model_name,
                     messages=[
                         {"role": "system", "content": sys_content},
-                        {"role": "user", "content": f"用户最新输入：{user_input}"},
+                        {"role": "user", "content": user_payload},
                     ],
-                    temperature=0.1,
+                    temperature=temperature,
                 )
                 raw_json = _extract_json_dict(resp.choices[0].message.content.strip())
                 return _model_from_dict(AutonomousAppraisalSchema, raw_json)
@@ -1102,10 +1148,11 @@ class CognitiveAppraiser:
             try:
                 chain = self.prompt | self.structured_llm
                 return chain.invoke({
+                    "character_context": char_ctx,
                     "motive_snapshot": json.dumps(motive_snap, ensure_ascii=False),
                     "active_plans": json.dumps(active_plans_view, ensure_ascii=False),
                     "tool_result": tool_result,
-                    "user_input": user_input,
+                    "user_input": user_payload,
                 })
             except Exception as e:
                 print(f"⚠️ LangChain 认知评估回退至本地内生规则引擎: {e}")
@@ -1168,6 +1215,7 @@ class CognitiveAppraiser:
             q_delta -= 0.20
         if any(w in text for w in chaos_words):
             des -= 0.55
+            fut_des -= 0.30
             prospect = "disconfirmed" if prospect == "none" else prospect
             c_delta += 0.28
             f_delta += 0.10
@@ -1193,9 +1241,12 @@ class CognitiveAppraiser:
                 plan_impacts.append(PlanImpactItem(plan_id=pid, progress_delta=-0.20, is_blocked=True))
 
         return AutonomousAppraisalSchema(
+            pragmatic_intent="hostile" if any(w in text for w in hostile_words) else "sincere",
+            subtext_summary="",
+            other_entity_name=None,
             desirability=_clamp(des, -1.0, 1.0),
             blameworthiness=_clamp(blame, -1.0, 1.0),
-            future_desirability=_clamp(max(0.0, fut_des), 0.0, 1.0),
+            future_desirability=_clamp(fut_des, -1.0, 1.0),
             prospect_status=prospect,
             self_blameworthiness=0.0,
             other_desirability=0.0,
@@ -1267,9 +1318,12 @@ class CognitiveAppraiser:
                 self_blame -= 0.20 * excess_c
 
         return {
+            "pragmatic_intent": raw.pragmatic_intent,
+            "subtext_summary": raw.subtext_summary,
+            "other_entity_name": raw.other_entity_name,
             "desirability": round(_clamp(des, -1.0, 1.0), 3),
             "blameworthiness": round(_clamp(blame, -1.0, 1.0), 3),
-            "future_desirability": round(_clamp(max(0.0, fut_des), 0.0, 1.0), 3),
+            "future_desirability": round(_clamp(fut_des, -1.0, 1.0), 3),
             "prospect_status": raw.prospect_status,
             "self_blameworthiness": round(_clamp(self_blame, -1.0, 1.0), 3),
             "other_desirability": round(_clamp(raw.other_desirability, -1.0, 1.0), 3),

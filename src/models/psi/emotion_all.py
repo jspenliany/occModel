@@ -1,6 +1,18 @@
 # filename: emotion_all.py
-from typing import Dict, List, Tuple
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 from src.logger_singleton import logger
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def _now_shanghai() -> datetime:
+    return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
+
+
+def _clamp(val: float, low: float, high: float) -> float:
+    return max(low, min(high, float(val)))
 
 
 class _DirectedEmotionProxy(dict):
@@ -99,11 +111,48 @@ class OCCEmotionLayer:
         ("Gratitude", "Anger"): "Grudging Softening (心里余怒未消，但因对方示好而拉不下脸继续硬怼，语气别扭松动)",
     }
 
-    def __init__(self):
+    # 22 种 OCC 情绪向 2D 心境空间 (Valence, Arousal) 的单位投影方向向量
+    EMOTION_VA_VECTORS: Dict[str, Tuple[float, float]] = {
+        "Joy": (+0.90, +0.60),          "Distress": (-0.85, -0.30),
+        "Hope": (+0.60, +0.40),         "Fear": (-0.75, +0.85),
+        "Satisfaction": (+0.80, +0.20), "Fears_Confirmed": (-0.90, +0.50),
+        "Relief": (+0.70, -0.50),       "Disappointment": (-0.75, -0.40),
+        "Happy_For": (+0.65, +0.30),    "Pity": (-0.45, -0.25),
+        "Resentment": (-0.70, +0.45),   "Gloating": (+0.40, +0.40),
+        "Pride": (+0.80, +0.50),        "Shame": (-0.75, +0.30),
+        "Admiration": (+0.65, +0.30),   "Reproach": (-0.60, +0.55),
+        "Liking": (+0.60, +0.20),       "Disliking": (-0.65, +0.35),
+        "Gratitude": (+0.80, +0.25),    "Anger": (-0.85, +0.90),
+        "Gratification": (+0.85, +0.35), "Remorse": (-0.80, -0.20),
+    }
+
+    # 22 种 OCC 情绪的物理时间半衰期（单位：分钟）
+    EMOTION_HALF_LIFE_MINUTES: Dict[str, float] = {
+        # 瞬时反应组
+        "Joy": 35.0, "Relief": 30.0, "Gloating": 30.0,
+        # 常规情绪组
+        "Hope": 90.0, "Fear": 75.0, "Satisfaction": 60.0, "Disappointment": 90.0,
+        "Happy_For": 60.0, "Pity": 60.0, "Pride": 90.0, "Admiration": 90.0,
+        "Liking": 120.0, "Gratitude": 120.0, "Gratification": 75.0,
+        # 深度/粘滞情绪组
+        "Distress": 180.0, "Anger": 150.0, "Reproach": 180.0,
+        "Disliking": 240.0, "Shame": 240.0, "Remorse": 240.0,
+        # 长期积怨组
+        "Resentment": 720.0, "Fears_Confirmed": 360.0,
+    }
+
+    POSITIVE_EMOTION_NAMES = frozenset({
+        "Joy", "Hope", "Satisfaction", "Relief", "Happy_For", "Gloating",
+        "Pride", "Admiration", "Liking", "Gratitude", "Gratification",
+    })
+    NEGATIVE_EMOTION_NAMES = frozenset(ALL_EMOTION_NAMES) - POSITIVE_EMOTION_NAMES
+
+    def __init__(self, initial_time: Optional[datetime] = None):
         self.global_emotions: Dict[str, float] = {name: 0.0 for name in self.GLOBAL_EMOTION_NAMES}
         self.directed_emotions: Dict[str, Dict[str, float]] = {}
         self.last_speaker_id: str = "unknown_stranger"
         self.decay_rate: float = 0.25
+        self.last_updated_at: datetime = initial_time or _now_shanghai()
 
         # 维护兼容旧调用方的动态代理字典
         self.active_emotions: _DirectedEmotionProxy = _DirectedEmotionProxy(self)
@@ -275,35 +324,74 @@ class OCCEmotionLayer:
                 lingering[other_uid] = neg_hits
         return lingering
 
-    def update_decay(self):
-        """推进全局情绪池与所有人际分桶的自然衰减，并自动回收归零的空桶防内存膨胀"""
-        for emo in self.GLOBAL_EMOTION_NAMES:
-            self.global_emotions[emo] = max(0.0, self.global_emotions[emo] - self.decay_rate)
+    def _decay_value(self, emo_name: str, cur_val: float, minutes: float, trait_N: float, trait_E: float) -> float:
+        if cur_val <= 0.0 or minutes <= 0.0:
+            return cur_val
+        base_half_life = self.EMOTION_HALF_LIFE_MINUTES.get(emo_name, 90.0)
+        if emo_name in self.NEGATIVE_EMOTION_NAMES:
+            # 高神经质 N 的反刍效应延长负面情绪半衰期（最高 1.8 倍）
+            rumination_factor = 1.0 + 0.8 * _clamp(trait_N, 0.0, 1.0)
+        else:
+            # 高外倾 E 适度延长正面余韵（最高 1.4 倍）
+            rumination_factor = 1.0 + 0.4 * _clamp(trait_E, 0.0, 1.0)
+        effective_half_life = max(1.0, base_half_life * rumination_factor)
+        decayed = cur_val * (0.5 ** (minutes / effective_half_life))
+        return 0.0 if decayed < 0.02 else decayed
 
-        empty_uids = []
-        for uid, bucket in self.directed_emotions.items():
-            for emo in self.DIRECTED_EMOTION_NAMES:
-                bucket[emo] = max(0.0, bucket.get(emo, 0.0) - self.decay_rate)
-            if all(v <= 0.0 for v in bucket.values()):
-                empty_uids.append(uid)
+    def update_decay(
+        self,
+        elapsed_minutes: Optional[float] = None,
+        now: Optional[datetime] = None,
+        trait_N: float = 0.5,
+        trait_E: float = 0.5,
+    ):
+        """
+        基于真实物理时间 Δt 推进全局情绪池与所有人际分桶的差异化指数衰减，
+        并自动回收归零的空桶防内存膨胀。
+        """
+        current_dt = now or _now_shanghai()
+        if elapsed_minutes is not None:
+            minutes = max(0.0, float(elapsed_minutes))
+            current_dt = self.last_updated_at + timedelta(minutes=minutes)
+        else:
+            minutes = max(0.0, (current_dt - self.last_updated_at).total_seconds() / 60.0)
+        self.last_updated_at = current_dt
 
-        for uid in empty_uids:
-            del self.directed_emotions[uid]
+        if minutes > 0.0:
+            for emo in self.GLOBAL_EMOTION_NAMES:
+                self.global_emotions[emo] = self._decay_value(
+                    emo, self.global_emotions[emo], minutes, trait_N, trait_E
+                )
+
+            empty_uids = []
+            for uid, bucket in self.directed_emotions.items():
+                for emo in self.DIRECTED_EMOTION_NAMES:
+                    bucket[emo] = self._decay_value(
+                        emo, bucket.get(emo, 0.0), minutes, trait_N, trait_E
+                    )
+                if all(v <= 0.0 for v in bucket.values()):
+                    empty_uids.append(uid)
+
+            for uid in empty_uids:
+                del self.directed_emotions[uid]
 
         self.active_emotions.sync_from_owner()
 
     def calculate_occ_spikes(self, raw_appraisal: dict, personality_layer, mood_layer, speaker_id: str = "unknown_stranger"):
         """
-        完备即时情感层结算中心：
-        1. 基于大五人格连续矩阵的五大派系复合加权认知扭曲；  四类人群，亲人  朋友  陌生人和敌人
-        2. 将爆发出的情绪精准路由至【全局自身池】与【当前 speaker_id 靶向池】。
+        完备即时情感层结算中心（Phase 1 升级版）：
+        1. 基于大五人格连续矩阵的归一化五大派系“观念内化过滤”扭曲网（修复归因偏误覆写 Bug）；
+        2. 解耦当前说话人与被提及的第三方实体，避免 other_relationship 错位；
+        3. 支持双极 future_desirability (正=Hope, 负=Fear) 与双极有界心境乘数；
+        4. 全量 22 种 OCC 情绪按 2D (Valence, Arousal) 投影向量统一驱动中期心境层。
         """
         logger.debug("calculate_occ_spikes......begin")
         uid = speaker_id or "unknown_stranger"
         self.last_speaker_id = uid
 
         # 提取当前说话人的关系契约
-        rel_profile = personality_layer.config.social_graph.get_relation(uid)
+        social_graph = personality_layer.config.social_graph
+        rel_profile = social_graph.get_relation(uid)
         # 1. 提取当前底层的 OCEAN 核心观念基因 (皆为 0.0 ~ 1.0 之间的浮点数)
         trait_O = personality_layer.get_trait("O")
         trait_C = personality_layer.get_trait("C")
@@ -311,85 +399,78 @@ class OCCEmotionLayer:
         trait_A = personality_layer.get_trait("A")
         trait_N = personality_layer.get_trait("N")
 
+        # 2. 派系引力几何平均 + 理性基准 L1 归一化（消除 3 因子连乘塌缩与越界）
         cfg = personality_layer.config.cognitive_filter
-        w_factions = {}
+        raw_factions: Dict[str, float] = {}
         for fac_name, fac_cfg in cfg.factions.items():
-            weight = 1.0
+            product = 1.0
+            factor_count = max(1, len(fac_cfg.trait_formula))
             for trait_name, invert in fac_cfg.trait_formula:
-                val = personality_layer.get_trait(trait_name)
-                weight *= (1.0 - val) if invert else val
-            w_factions[fac_name] = weight
+                val = _clamp(personality_layer.get_trait(trait_name), 0.0, 1.0)
+                product *= (1.0 - val) if invert else val
+            raw_factions[fac_name] = product ** (1.0 / factor_count)
 
-        # 解构提取计算好的派系引力
-        w_pessimist = w_factions["pessimist"]
-        w_optimist = w_factions["optimist"]
-        w_victim = w_factions["victim"]
-        w_detachment = w_factions["detachment"]
-        w_narcissist = w_factions["narcissist"]
+        rational_anchor = 0.50
+        norm_denom = rational_anchor + sum(raw_factions.values())
+        w_factions = {k: v / norm_denom for k, v in raw_factions.items()}
+
+        w_pessimist = w_factions.get("pessimist", 0.0)
+        w_optimist = w_factions.get("optimist", 0.0)
+        w_victim = w_factions.get("victim", 0.0)
+        w_detachment = w_factions.get("detachment", 0.0)
+        w_narcissist = w_factions.get("narcissist", 0.0)
 
         # 3. 提取原始评估输入
-        raw_des = raw_appraisal.get("desirability", 0.0)
-        raw_blame = raw_appraisal.get("blameworthiness", 0.0)
+        raw_des = _clamp(raw_appraisal.get("desirability", 0.0), -1.0, 1.0)
+        raw_blame = _clamp(raw_appraisal.get("blameworthiness", 0.0), -1.0, 1.0)
+        raw_self_blame = _clamp(raw_appraisal.get("self_blameworthiness", 0.0), -1.0, 1.0)
 
         # 初始化内化过滤字典
         filtered_appraisal = {k: v for k, v in raw_appraisal.items()}
-        filtered_appraisal.setdefault("desirability", 0.0)
-        filtered_appraisal.setdefault("blameworthiness", 0.0)
-        filtered_appraisal.setdefault("self_blameworthiness", 0.0)
-        filtered_appraisal.setdefault("future_desirability", 0.0)
+        filtered_appraisal["desirability"] = raw_des
+        filtered_appraisal["blameworthiness"] = raw_blame
+        filtered_appraisal["self_blameworthiness"] = raw_self_blame
+        filtered_appraisal["future_desirability"] = _clamp(raw_appraisal.get("future_desirability", 0.0), -1.0, 1.0)
         filtered_appraisal.setdefault("prospect_status", "none")
-        filtered_appraisal.setdefault("other_desirability", 0.0)
-        filtered_appraisal.setdefault("other_relationship", 0.0)
-        filtered_appraisal.setdefault("appealingness", 0.0)
+        filtered_appraisal["other_desirability"] = _clamp(raw_appraisal.get("other_desirability", 0.0), -1.0, 1.0)
+        filtered_appraisal["other_relationship"] = _clamp(raw_appraisal.get("other_relationship", 0.0), -1.0, 1.0)
+        filtered_appraisal["appealingness"] = _clamp(raw_appraisal.get("appealingness", 0.0), -1.0, 1.0)
         logger.debug(f"filtered_appraisal: {filtered_appraisal}")
 
-        # 4. 执行全连续动态扭曲（各派系按权重撕扯原始输入）
-        # --- 维度 A：好事 (raw_des > 0) 的认知内化 ---
-        if raw_des > 0:
-            logger.debug(f"happy forever case: {raw_appraisal}")
-            dis_cfg = cfg.good_event_distortion
-            pessimist_effect = w_pessimist * (raw_des * dis_cfg.pessimist)
-            optimist_effect = w_optimist * (raw_des * dis_cfg.optimist)
-            detachment_effect = w_detachment * (raw_des * dis_cfg.detachment)
+        # 4. 执行全连续动态扭曲（各派系按归一化权重撕扯原始输入）
+        # --- 维度 A：好事 (raw_des > 0) / 维度 B：坏事 (raw_des <= 0) 的认知内化 ---
+        dis_cfg = cfg.good_event_distortion if raw_des > 0 else cfg.bad_event_distortion
+        pessimist_effect = w_pessimist * (raw_des * dis_cfg.pessimist)
+        optimist_effect = w_optimist * (raw_des * dis_cfg.optimist)
+        detachment_effect = w_detachment * (raw_des * dis_cfg.detachment)
+        w_rest = max(0.0, 1.0 - (w_pessimist + w_optimist + w_detachment))
+        rest_effect = w_rest * raw_des
+        filtered_appraisal["desirability"] = _clamp(
+            pessimist_effect + optimist_effect + detachment_effect + rest_effect, -1.0, 1.0
+        )
 
-            w_rest = max(0.0, 1.0 - (w_pessimist + w_optimist + w_detachment))
-            rest_effect = w_rest * raw_des
-
-            filtered_appraisal["desirability"] = pessimist_effect + optimist_effect + detachment_effect + rest_effect
-
-        # --- 维度 B：坏事 (raw_des <= 0) 的认知内化 ---
-        else:
-            logger.debug(f"doubt forever case: {raw_appraisal}")
-            dis_cfg = cfg.bad_event_distortion
-            pessimist_effect = w_pessimist * (raw_des * dis_cfg.pessimist)
-            optimist_effect = w_optimist * (raw_des * dis_cfg.optimist)
-            detachment_effect = w_detachment * (raw_des * dis_cfg.detachment)
-
-            w_rest = max(0.0, 1.0 - (w_pessimist + w_optimist + w_detachment))
-            rest_effect = w_rest * raw_des
-
-            filtered_appraisal["desirability"] = pessimist_effect + optimist_effect + detachment_effect + rest_effect
-
-        # --- 维度 C：归因偏误与责任内化 (Blameworthiness & Self-Blame) ---
+        # --- 维度 C：归因偏误与责任内化（先处理他人批评扭曲，再叠加坏事衍生的甩锅/自恋防御，彻底修复覆写 Bug）---
         bias_cfg = cfg.attribution_bias
-        # 偏执受害者(victim)喜欢甩锅，会把“坏事带来的痛苦”强行转化为“外界对我的针对(外部责备)”
-        if raw_des < 0:
-            logger.debug(f"hurt forever case: {raw_appraisal}")
-            # 受害者倾向越强，越倾向于无中生有地指责外界
-            filtered_appraisal["blameworthiness"] += (w_victim * raw_des * bias_cfg.victim_blame_multiplier)
-            # 完美主义自恋派(narcissist)在坏事发生时，既疯狂引发自我羞耻(自责)，又因为自尊心反向攻击别人
-            filtered_appraisal["self_blameworthiness"] += (w_narcissist * raw_des * bias_cfg.narcissist_self_shame_multiplier)
-            filtered_appraisal["blameworthiness"] += (w_narcissist * raw_des * bias_cfg.narcissist_external_blame_multiplier)
-
-        # 被人非议责备时 (raw_blame < 0)
         if raw_blame < 0:
-            logger.debug(f"negative forever case: {raw_appraisal}")
-            # 多疑悲观派双倍放大别人的指责，冷漠孤僻派强行降维抹平
-            filtered_appraisal["blameworthiness"] = (
-                w_pessimist * (raw_blame * cfg.criticism_pessimist_multiplier) +
-                w_detachment * (raw_blame * cfg.criticism_detachment_multiplier) +
-                (max(0.0, 1.0 - w_pessimist - w_detachment)) * raw_blame
+            logger.debug(f"negative criticism case: {raw_appraisal}")
+            blame_after_criticism = (
+                w_pessimist * (raw_blame * cfg.criticism_pessimist_multiplier)
+                + w_detachment * (raw_blame * cfg.criticism_detachment_multiplier)
+                + max(0.0, 1.0 - w_pessimist - w_detachment) * raw_blame
             )
+        else:
+            blame_after_criticism = raw_blame
+
+        self_blame_after_bias = raw_self_blame
+        if raw_des < 0:
+            logger.debug(f"hurt attribution bias case: {raw_appraisal}")
+            # 偏执受害者(victim)把坏事痛苦转化为对外界指责；自恋派(narcissist)既内化羞耻又反向防御攻击他人
+            blame_after_criticism += w_victim * raw_des * bias_cfg.victim_blame_multiplier
+            blame_after_criticism += w_narcissist * raw_des * bias_cfg.narcissist_external_blame_multiplier
+            self_blame_after_bias += w_narcissist * raw_des * bias_cfg.narcissist_self_shame_multiplier
+
+        filtered_appraisal["blameworthiness"] = _clamp(blame_after_criticism, -1.0, 1.0)
+        filtered_appraisal["self_blameworthiness"] = _clamp(self_blame_after_bias, -1.0, 1.0)
 
         # --- 结束滤网，以下使用过滤后的内化数据进行双池路由 OCC 22 模型结算 ---
         desirability = filtered_appraisal["desirability"]
@@ -401,10 +482,16 @@ class OCCEmotionLayer:
         other_relationship = filtered_appraisal["other_relationship"]
         appealingness = filtered_appraisal["appealingness"]
 
-        # 覆盖基准关系亲疏度（优先使用配置中心里的真实关系基准）
-        # 覆盖关系亲疏度（非匿名且已有互动/预设档案时，以图谱中的实时动态亲密度 effective_intimacy 为准）
-        if uid != "unknown_stranger" and not (
-                rel_profile.relation_type == "stranger" and rel_profile.interaction_count == 0
+        # 解耦第三方实体与当前说话人：仅当未指明独立第三方或指向当前说话人时，才以当前说话人亲密度锚定
+        other_entity_raw = raw_appraisal.get("other_entity_name")
+        other_entity = str(other_entity_raw).strip() if other_entity_raw else ""
+        is_third_party = bool(other_entity and other_entity.lower() not in (uid.lower(), "self", "speaker", "user"))
+        if is_third_party:
+            # 若该第三方已在社交图谱中登记，优先采用其真实关系值；否则尊重评估器对该第三方的独立判断
+            if other_entity in social_graph.relationships:
+                other_relationship = social_graph.relationships[other_entity].effective_intimacy
+        elif uid != "unknown_stranger" and not (
+            rel_profile.relation_type == "stranger" and rel_profile.interaction_count == 0
         ):
             other_relationship = rel_profile.effective_intimacy
 
@@ -419,87 +506,116 @@ class OCCEmotionLayer:
         if blameworthiness < 0 and vuln_amp > 1.0:
             blameworthiness = max(-1.0, blameworthiness * vuln_amp)
 
-        mood_multiplier = mood_layer.get_mood_multiplier()
+        # 双极有界心境乘数（彻底杜绝极端低谷态下正向情绪翻负）
+        neg_mult = (
+            mood_layer.get_negative_mood_multiplier()
+            if hasattr(mood_layer, "get_negative_mood_multiplier")
+            else mood_layer.get_mood_multiplier()
+        )
+        pos_mult = (
+            mood_layer.get_positive_mood_multiplier()
+            if hasattr(mood_layer, "get_positive_mood_multiplier")
+            else max(0.25, min(1.60, 2.0 - neg_mult))
+        )
 
         inh_cfg = getattr(personality_layer.config, "mutual_inhibition", None)
         inc_sup = getattr(inh_cfg, "incoming_spark_suppression", 0.45)
 
-        def _spark(emo_key: str, amount: float):
-            self._add_emotion_spark(emo_key, amount, uid, incoming_suppression=inc_sup)
+        turn_sparks: Dict[str, float] = {}
 
-        # 0. 远期未来前瞻 -> [全局自身池]
+        def _spark(emo_key: str, amount: float):
+            if amount <= 0.0:
+                return
+            self._add_emotion_spark(emo_key, amount, uid, incoming_suppression=inc_sup)
+            turn_sparks[emo_key] = turn_sparks.get(emo_key, 0.0) + amount
+
+        # 0. 远期未来前瞻（双极：正=Hope，负=Fear）-> [全局自身池]
         if future_desirability > 0:
-            hope_spark = future_desirability * (1.0 + trait_E) * (1.5 - trait_N)
+            hope_spark = future_desirability * (1.0 + trait_E) * (1.5 - trait_N) * pos_mult
             _spark("Hope", hope_spark)
+        elif future_desirability < 0:
+            fear_spark = abs(future_desirability) * (1.0 + trait_N) * neg_mult
+            _spark("Fear", fear_spark)
 
         # 1.1 & 1.2 预期类与突发事件结果类 -> [全局自身池]
         if prospect_status == "expected":
             if desirability > 0:
-                _spark("Hope", desirability * (1.0 + trait_E))
+                _spark("Hope", desirability * (1.0 + trait_E) * pos_mult)
             elif desirability < 0:
-                _spark("Fear", abs(desirability) * (1.0 + trait_N))
+                _spark("Fear", abs(desirability) * (1.0 + trait_N) * neg_mult)
         elif prospect_status == "confirmed":
             if desirability > 0:
-                _spark("Satisfaction", desirability)
+                _spark("Satisfaction", desirability * pos_mult)
             elif desirability < 0:
-                _spark("Fears_Confirmed", abs(desirability))
+                _spark("Fears_Confirmed", abs(desirability) * neg_mult)
         elif prospect_status == "disconfirmed":
             if desirability > 0:
-                _spark("Disappointment", desirability * mood_multiplier)
+                _spark("Disappointment", desirability * neg_mult)
             elif desirability < 0:
-                _spark("Relief", abs(desirability))
+                _spark("Relief", abs(desirability) * pos_mult)
         else:  # "none"
             if desirability > 0:
-                joy_spark = (desirability * (1.0 + trait_E)) * (2.0 - mood_multiplier)
+                joy_spark = desirability * (1.0 + trait_E) * pos_mult
                 _spark("Joy", joy_spark)
-                mood_layer.apply_physiological_impact(delta_v=joy_spark * 0.2, delta_a=joy_spark * 0.1)
             elif desirability < 0:
-                distress_spark = (abs(desirability) * (1.0 + trait_N)) * mood_multiplier
+                distress_spark = abs(desirability) * (1.0 + trait_N) * neg_mult
                 _spark("Distress", distress_spark)
-                mood_layer.apply_physiological_impact(delta_v=-distress_spark * 0.2, delta_a=distress_spark * 0.1)
 
         # 1.3 他人遭遇 -> [按 speaker_id 隔离的人际靶向池]
         if other_desirability != 0:
             if other_relationship >= 0:
                 if other_desirability > 0:
-                    _spark("Happy_For", other_desirability * trait_A)
+                    _spark("Happy_For", other_desirability * trait_A * pos_mult)
                 else:
                     _spark("Pity", abs(other_desirability) * trait_A)
             else:
                 if other_desirability > 0:
-                    _spark("Resentment", other_desirability * mood_multiplier)
+                    _spark("Resentment", other_desirability * neg_mult)
                 else:
                     _spark("Gloating", abs(other_desirability))
 
         # 2. 行为类：他人行为 -> [靶向池]，自身行为 -> [全局池]
         if blameworthiness > 0:
-            _spark("Admiration", blameworthiness)
+            _spark("Admiration", blameworthiness * pos_mult)
         elif blameworthiness < 0:
-            _spark("Reproach", abs(blameworthiness) * mood_multiplier)
+            _spark("Reproach", abs(blameworthiness) * neg_mult)
 
         if self_blameworthiness > 0:
-            _spark("Pride", self_blameworthiness * trait_C)
+            _spark("Pride", self_blameworthiness * trait_C * pos_mult)
         elif self_blameworthiness < 0:
-            _spark("Shame", abs(self_blameworthiness) * trait_N)
+            _spark("Shame", abs(self_blameworthiness) * trait_N * neg_mult)
 
         # 3. 对象属性类 -> [靶向池]
         if appealingness > 0:
-            _spark("Liking", appealingness * trait_O)
+            _spark("Liking", appealingness * trait_O * pos_mult)
         elif appealingness < 0:
-            _spark("Disliking", abs(appealingness) * trait_N)
+            _spark("Disliking", abs(appealingness) * trait_N * neg_mult)
 
         # 4. 复合类：Gratitude/Anger -> [靶向池]，Gratification/Remorse -> [全局池]
         if desirability > 0 and blameworthiness > 0:
-            _spark("Gratitude", (desirability + blameworthiness) / 2 * trait_A)
+            _spark("Gratitude", ((desirability + blameworthiness) / 2.0) * trait_A * pos_mult)
         if desirability < 0 and blameworthiness < 0:
-            anger_spark = ((abs(desirability) + abs(blameworthiness)) / 2) * (1.5 - trait_A) * mood_multiplier
+            anger_spark = ((abs(desirability) + abs(blameworthiness)) / 2.0) * (1.5 - trait_A) * neg_mult
             _spark("Anger", anger_spark)
         if desirability > 0 and self_blameworthiness > 0:
-            _spark("Gratification", (desirability + self_blameworthiness) / 2)
+            _spark("Gratification", ((desirability + self_blameworthiness) / 2.0) * pos_mult)
         if desirability < 0 and self_blameworthiness < 0:
-            _spark("Remorse", (abs(desirability) + abs(self_blameworthiness)) / 2 * trait_N)
+            _spark("Remorse", ((abs(desirability) + abs(self_blameworthiness)) / 2.0) * trait_N * neg_mult)
 
-        # 5. 执行拮抗情绪侧向相互抑制（消除强相反情绪无衰减并存）
+        # 5. 全量 22 情绪 -> 中期心境层 2D 投影联动（彻底解决 20 种情绪无法影响 Mood 的盲区）
+        if turn_sparks:
+            raw_dv = 0.0
+            raw_da = 0.0
+            for emo_key, spark_val in turn_sparks.items():
+                v_dir, a_dir = self.EMOTION_VA_VECTORS.get(emo_key, (0.0, 0.0))
+                clamped_spark = min(1.0, spark_val)
+                raw_dv += clamped_spark * v_dir
+                raw_da += clamped_spark * a_dir
+            delta_v = _clamp(0.18 * raw_dv, -0.45, 0.45)
+            delta_a = _clamp(0.15 * raw_da, -0.40, 0.40)
+            mood_layer.apply_physiological_impact(delta_v=delta_v, delta_a=delta_a)
+
+        # 6. 执行拮抗情绪侧向相互抑制（消除强相反情绪无衰减并存）
         self._apply_mutual_inhibition(uid, inh_cfg=inh_cfg)
 
         # 同步刷新兼容代理视图
@@ -514,6 +630,7 @@ class OCCEmotionLayer:
                 if any(v > 0.0 for v in bucket.values())
             },
             "last_speaker_id": self.last_speaker_id,
+            "last_updated_at": self.last_updated_at.isoformat(),
             # 保留旧版快照兼容字段
             "emotions": self.get_emotions_for_speaker(self.last_speaker_id),
             "decay_rate": self.decay_rate,
@@ -524,6 +641,18 @@ class OCCEmotionLayer:
         instance = cls()
         instance.decay_rate = float(data.get("decay_rate", 0.25))
         instance.last_speaker_id = str(data.get("last_speaker_id", "unknown_stranger"))
+
+        ts_raw = data.get("last_updated_at")
+        if isinstance(ts_raw, str):
+            try:
+                parsed = datetime.fromisoformat(ts_raw)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=SHANGHAI_TZ)
+                instance.last_updated_at = parsed
+            except ValueError:
+                instance.last_updated_at = _now_shanghai()
+        elif isinstance(ts_raw, datetime):
+            instance.last_updated_at = ts_raw
 
         # 1. 优先恢复新版双池隔离结构
         if "global_emotions" in data or "directed_emotions" in data:

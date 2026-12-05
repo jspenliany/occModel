@@ -1,14 +1,32 @@
 # filename: mood.py
+from datetime import datetime, timedelta
+from typing import Optional
+from zoneinfo import ZoneInfo
 from src.models.psi.engine_config import EngineConfig
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def _now_shanghai() -> datetime:
+    return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
+
 
 class MoodLayer:
     """
-    动态心境层：
-    1. 维护中期心境平衡 (Valence, Arousal)。
-    2. 🌟 核心升级：融合 PSI 必胜信念与“困境放弃意愿”控制。
+    动态心境层（Phase 1 升级版）：
+    1. 维护中期心境平衡 (Valence, Arousal)，基于真实物理时间按指数衰减向基线回归。
+    2. 融合 PSI 必胜信念与“困境放弃意愿”控制。
+    3. 提供双极有界心境乘数 (get_negative_mood_multiplier / get_positive_mood_multiplier)，
+       彻底消除极端低谷态下正向情绪符号反转的风险。
     """
 
-    def __init__(self, config: EngineConfig, base_valence: float = None, base_arousal: float = None):
+    def __init__(
+        self,
+        config: EngineConfig,
+        base_valence: float = None,
+        base_arousal: float = None,
+        initial_time: Optional[datetime] = None,
+    ):
         self.config = config
         state_cfg = config.psychological_state
         # 计算基线与当前情感维度（优先使用显式传递的入参，无入参时动态读取配置项）
@@ -16,18 +34,42 @@ class MoodLayer:
         self.baseline_arousal = base_arousal if base_arousal is not None else state_cfg.default_base_arousal
         self.valence = self.baseline_valence
         self.arousal = self.baseline_arousal
-        # 动态加载自然衰减系数
+        # 保留配置衰减率（作为无物理时间推进时的兜底参数）与物理时间半衰期（分钟）
         self.decay_rate = state_cfg.decay_rate
+        self.valence_half_life_minutes: float = 240.0
+        self.arousal_half_life_minutes: float = 90.0
+        self.last_updated_at: datetime = initial_time or _now_shanghai()
 
         # === 🌟 核心升级：信念与放弃系统 ===
         self.competence = state_cfg.default_competence  # 必胜信念核心（内在成就感满足度）
         self.faith_shield = state_cfg.initial_faith_shield  # 动态坚韧护盾
         self.giving_up_rate = state_cfg.initial_giving_up_rate  # 困境放弃意愿/崩溃度 [0.0, 1.0]，1.0 代表彻底放弃、摆烂
 
-    def update_decay(self, current_hope: float, in_hardship: bool):
-        """主时钟 Tick：计算中期信念的消耗，以及无信念者在困境中的放弃速度"""
-        self.valence += (self.baseline_valence - self.valence) * self.decay_rate
-        self.arousal += (self.baseline_arousal - self.arousal) * self.decay_rate
+    def update_decay(
+        self,
+        current_hope: float,
+        in_hardship: bool,
+        elapsed_minutes: Optional[float] = None,
+        now: Optional[datetime] = None,
+    ):
+        """
+        主时钟 Tick：
+        1. 基于真实物理时间差 Δt 执行指数向基线回归（若未显式传入 Δt，则按 now - last_updated_at 计算）；
+        2. 计算中期信念的沉淀/消耗，以及无信念者在困境中的放弃速度。
+        """
+        current_dt = now or _now_shanghai()
+        if elapsed_minutes is not None:
+            minutes = max(0.0, float(elapsed_minutes))
+            current_dt = self.last_updated_at + timedelta(minutes=minutes)
+        else:
+            minutes = max(0.0, (current_dt - self.last_updated_at).total_seconds() / 60.0)
+        self.last_updated_at = current_dt
+
+        if minutes > 0.0:
+            v_factor = 0.5 ** (minutes / max(1.0, self.valence_half_life_minutes))
+            a_factor = 0.5 ** (minutes / max(1.0, self.arousal_half_life_minutes))
+            self.valence = self.baseline_valence + (self.valence - self.baseline_valence) * v_factor
+            self.arousal = self.baseline_arousal + (self.arousal - self.baseline_arousal) * a_factor
 
         state_cfg = self.config.psychological_state
         hope_cfg = state_cfg.hope_precipitation
@@ -86,18 +128,33 @@ class MoodLayer:
 
         self.arousal = max(a_min, min(a_max, self.arousal + delta_a))
 
-    def get_mood_multiplier(self) -> float:
-        """情绪过滤器系数"""
-        hardship_cfg = self.config.psychological_state.hardship_resilience
-        base_multiplier = 1.0 - (self.valence * hardship_cfg.mood_valence_impact_factor)
-        # 如果已经产生了放弃心理，负面感受直接暴增；如果信心满满，则负面感受被大幅缩减
-        # 信心满满 (competence 接近 1.0) 时，(offset - competence) 变小，负面感受被大幅缩减
-        # 产生放弃心理 (giving_up_rate 变大) 时，(base_offset + giving_up_rate) 变大，负面感受暴增
-        competence_factor = hardship_cfg.mood_competence_offset - self.competence
-        giving_up_factor = hardship_cfg.mood_giving_up_base_offset + self.giving_up_rate
+    def get_negative_mood_multiplier(self) -> float:
+        """
+        有界负向情绪放大乘数 ∈ [0.40, 2.20]：
+        心情越差、信心越低、放弃意愿越高，负面刺激越容易破防。
+        """
+        raw = (
+            (1.0 - 0.35 * self.valence)
+            * (1.15 - 0.40 * self.competence)
+            * (1.0 + 0.50 * self.giving_up_rate)
+        )
+        return max(0.40, min(2.20, raw))
 
-        # 融合返回最终乘数
-        return base_multiplier * competence_factor * giving_up_factor
+    def get_positive_mood_multiplier(self) -> float:
+        """
+        有界正向情绪增益乘数 ∈ [0.25, 1.60]：
+        心情越好、信心越足，正向情绪越容易放大；绝望摆烂时对好事钝化但绝不翻负。
+        """
+        raw = (
+            (1.0 + 0.30 * self.valence)
+            * (0.70 + 0.40 * self.competence)
+            * (1.0 - 0.50 * self.giving_up_rate)
+        )
+        return max(0.25, min(1.60, raw))
+
+    def get_mood_multiplier(self) -> float:
+        """向后兼容接口：返回有界负向情绪放大乘数"""
+        return self.get_negative_mood_multiplier()
 
     # 追加入 mood.py 的 MoodLayer 类中
     def to_dict(self) -> dict:
@@ -107,9 +164,12 @@ class MoodLayer:
             "valence": self.valence,
             "arousal": self.arousal,
             "decay_rate": self.decay_rate,
+            "valence_half_life_minutes": self.valence_half_life_minutes,
+            "arousal_half_life_minutes": self.arousal_half_life_minutes,
+            "last_updated_at": self.last_updated_at.isoformat(),
             "competence": self.competence,
             "faith_shield": self.faith_shield,
-            "giving_up_rate": self.giving_up_rate
+            "giving_up_rate": self.giving_up_rate,
         }
 
     @classmethod
@@ -128,9 +188,26 @@ class MoodLayer:
         else:
             instance.config = EngineConfig()
 
-        # 2. 还原心境数值状态（跳过已单独处理的 config 键，避免被覆盖为原始 dict）
+        # 2. 初始化时间衰减默认字段（兼容旧存档）
+        instance.valence_half_life_minutes = 240.0
+        instance.arousal_half_life_minutes = 90.0
+        instance.last_updated_at = _now_shanghai()
+
+        # 3. 还原心境数值状态（跳过已单独处理的 config 键，避免被覆盖为原始 dict）
         for key, value in data.items():
             if key == "config":
+                continue
+            if key == "last_updated_at":
+                if isinstance(value, str):
+                    try:
+                        parsed = datetime.fromisoformat(value)
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=SHANGHAI_TZ)
+                        instance.last_updated_at = parsed
+                    except ValueError:
+                        instance.last_updated_at = _now_shanghai()
+                elif isinstance(value, datetime):
+                    instance.last_updated_at = value
                 continue
             setattr(instance, key, value)
 
