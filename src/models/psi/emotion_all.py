@@ -602,6 +602,17 @@ class OCCEmotionLayer:
         if desirability < 0 and self_blameworthiness < 0:
             _spark("Remorse", ((abs(desirability) + abs(self_blameworthiness)) / 2.0) * trait_N * neg_mult)
 
+        # 4.5 处理由矛盾共存特质触发的双向微脉冲（保留“口嫌体正直”张力）
+        for pulse in raw_appraisal.get("_ambivalent_pulses") or ():
+            pair = pulse.get("pair")
+            strength = float(pulse.get("strength", 0.0))
+            if pair and len(pair) == 2 and strength > 0.0:
+                pos_key, neg_key = pair
+                self._add_emotion_spark(pos_key, strength, uid, incoming_suppression=0.0)
+                self._add_emotion_spark(neg_key, strength, uid, incoming_suppression=0.0)
+                turn_sparks[pos_key] = turn_sparks.get(pos_key, 0.0) + strength
+                turn_sparks[neg_key] = turn_sparks.get(neg_key, 0.0) + strength
+
         # 5. 全量 22 情绪 -> 中期心境层 2D 投影联动（彻底解决 20 种情绪无法影响 Mood 的盲区）
         if turn_sparks:
             raw_dv = 0.0
