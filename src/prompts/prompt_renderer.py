@@ -455,9 +455,11 @@ class LLMPromptRenderer:
            - Keep vocabulary concise, slightly detached, and casual. Optionally end with a brief counter-question or noncommittal remark (e.g., "你觉得呢", "看情况吧").
                     """
 
-    def _format_memories(self, memories: list, max_items: int = 8) -> str:
+    def _format_memories(self, memories: list, max_items: int = 8, preserve_order: bool = True) -> str:
         """
-        将精细化记忆节点按可信度与提及频次排序，翻译为带“源头认知标签”的上下文指令
+        将精细化记忆节点翻译为带“源头认知标签 + 情感印记”的上下文指令：
+        - preserve_order=True（默认）：尊重上游 MemoryRetriever 已完成的话题相关性 + 心境一致性(Mood-Congruent)动态排序，不再二次打乱；
+        - preserve_order=False：兼容直接传入全量未检索记忆时的兜底排序。
         """
         if not memories:
             return "None"
@@ -465,7 +467,6 @@ class LLMPromptRenderer:
         if not isinstance(memories, list):
             memories = [memories]
 
-        # 兼容 dict、dataclass 与普通对象，按 (可信度 * 0.7 + 提及频次 * 0.3) 排序，保留最核心记忆防 Prompt 过载
         normalized = []
         for m in memories:
             if isinstance(m, dict):
@@ -480,11 +481,14 @@ class LLMPromptRenderer:
         if not normalized:
             return "None"
 
-        sorted_mems = sorted(
-            normalized,
-            key=lambda x: (float(x.get("credibility", 0.5)) * 0.7 + min(int(x.get("mention_count", 1)), 5) * 0.06),
-            reverse=True
-        )[:max_items]
+        if preserve_order:
+            ordered_mems = normalized[:max_items]
+        else:
+            ordered_mems = sorted(
+                normalized,
+                key=lambda x: (float(x.get("credibility", 0.5)) * 0.7 + min(int(x.get("mention_count", 1)), 5) * 0.06),
+                reverse=True
+            )[:max_items]
 
         type_labels = {
             "episodic_experiential": "✅ [亲身经历/铁证事实 - Credibility: 1.0]",
@@ -494,12 +498,23 @@ class LLMPromptRenderer:
         }
 
         lines = []
-        for m in sorted_mems:
+        for m in ordered_mems:
             m_type = m.get("memory_type", "episodic_experiential")
             cred = m.get("credibility", 1.0)
             fact = m.get("fact_summary", "")
             label = type_labels.get(m_type, f"[{m_type} | Credibility: {cred}]")
-            lines.append(f"- {label} {fact}")
+
+            # 附带情感印记标签，让 LLM 在“触景生情 / 翻旧账”时准确感知这段往事的情绪底色
+            emo_v = float(m.get("emotional_valence", 0.0))
+            dom_emos = m.get("dominant_emotions") or {}
+            emo_tag = ""
+            if abs(emo_v) >= 0.20 or dom_emos:
+                tone = "正向暖意" if emo_v > 0.2 else ("负向刺痛/委屈" if emo_v < -0.2 else "复杂情绪")
+                top_names = ", ".join(list(dom_emos.keys())[:2])
+                detail = f"{tone} {emo_v:+.2f}" + (f" | {top_names}" if top_names else "")
+                emo_tag = f" (情感印记: {detail})"
+
+            lines.append(f"- {label}{emo_tag} {fact}")
 
         return "\n".join(lines)
 
