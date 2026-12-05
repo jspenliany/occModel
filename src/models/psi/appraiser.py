@@ -148,6 +148,14 @@ class AutonomousAppraisalSchema(RawAppraisalSchema):
         default=None,
         description="若事件涉及除当前说话人之外的第三方（如老板、同事、前任、明星），填写其称呼/标识；若仅涉及当前说话人则为 null"
     )
+    matched_prospect_id: Optional[str] = Field(
+        default=None,
+        description="若当前事件证实(confirmed)或推翻(disconfirmed)了活跃未决预期列表中的某一项，填入其 prospect_id；否则为 null"
+    )
+    new_prospect_desc: Optional[str] = Field(
+        default=None,
+        description="若当前对话新产生了未来约定/期盼/担忧(prospect_status='expected')，用简短一句话描述；否则为 null"
+    )
     drive_impacts: DriveImpactSchema = Field(
         default_factory=DriveImpactSchema,
         description="本轮事件对数字人四大底层内生动机槽的即时冲击"
@@ -886,6 +894,132 @@ class AutonomousPlanTree:
 
 
 # ==============================================================================
+# 3.5 未决预期追踪器 (Pending Prospect Tracker - Phase 3)
+# ==============================================================================
+
+ProspectLifecycle = Literal["pending", "confirmed", "disconfirmed", "expired"]
+
+
+class PendingProspect(BaseModel):
+    """跨回合追踪的未决预期节点（支撑 OCC Satisfaction / Fears_Confirmed / Relief / Disappointment）"""
+    prospect_id: str
+    description: str
+    speaker_id: str = ""
+    expected_desirability: float = Field(..., ge=-1.0, le=1.0)
+    confidence: float = Field(default=0.6, ge=0.0, le=1.0)
+    created_at: str = Field(default_factory=lambda: _now_shanghai().isoformat())
+    expires_at: Optional[str] = None
+    status: ProspectLifecycle = "pending"
+
+
+class ProspectTracker:
+    """管理未决预期池的登记、过期清理、兑现/落空结算与序列化"""
+
+    def __init__(self, max_active: int = 20):
+        self.prospects: Dict[str, PendingProspect] = {}
+        self.max_active = max_active
+
+    def register_prospect(
+        self,
+        description: str,
+        expected_desirability: float,
+        speaker_id: str = "",
+        confidence: float = 0.65,
+        ttl_hours: float = 72.0,
+        now: Optional[datetime] = None,
+    ) -> Optional[PendingProspect]:
+        clean_desc = (description or "").strip()
+        if not clean_desc:
+            return None
+        # 去重：避免同一约定重复登记
+        for existing in self.prospects.values():
+            if existing.status == "pending" and (
+                clean_desc in existing.description or existing.description in clean_desc
+            ):
+                existing.expected_desirability = _clamp(expected_desirability, -1.0, 1.0)
+                existing.confidence = _clamp(confidence, 0.0, 1.0)
+                return existing
+
+        ref_now = now or _now_shanghai()
+        pid = f"prosp_{uuid.uuid4().hex[:8]}"
+        node = PendingProspect(
+            prospect_id=pid,
+            description=clean_desc[:120],
+            speaker_id=speaker_id,
+            expected_desirability=_clamp(expected_desirability, -1.0, 1.0),
+            confidence=_clamp(confidence, 0.0, 1.0),
+            created_at=ref_now.isoformat(),
+            expires_at=(ref_now + timedelta(hours=max(1.0, ttl_hours))).isoformat(),
+            status="pending",
+        )
+        self.prospects[pid] = node
+        self._trim_active()
+        return node
+
+    def expire_stale(self, now: Optional[datetime] = None) -> int:
+        ref_now = now or _now_shanghai()
+        expired_count = 0
+        for p in self.prospects.values():
+            if p.status == "pending" and p.expires_at:
+                try:
+                    exp_dt = datetime.fromisoformat(p.expires_at)
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=SHANGHAI_TZ)
+                    if ref_now >= exp_dt:
+                        p.status = "expired"
+                        expired_count += 1
+                except ValueError:
+                    pass
+        return expired_count
+
+    def resolve_prospect(
+        self,
+        prospect_id: Optional[str],
+        outcome: Literal["confirmed", "disconfirmed"],
+    ) -> Optional[PendingProspect]:
+        if prospect_id and prospect_id in self.prospects:
+            node = self.prospects[prospect_id]
+            if node.status == "pending":
+                node.status = outcome
+                return node
+        return None
+
+    def get_active_prospects(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        self.expire_stale(now=now)
+        active = [
+            {
+                "prospect_id": p.prospect_id,
+                "description": p.description,
+                "speaker_id": p.speaker_id,
+                "expected_desirability": round(p.expected_desirability, 2),
+                "confidence": round(p.confidence, 2),
+            }
+            for p in self.prospects.values()
+            if p.status == "pending"
+        ]
+        return active[-8:]
+
+    def _trim_active(self) -> None:
+        pending_ids = [pid for pid, p in self.prospects.items() if p.status == "pending"]
+        while len(pending_ids) > self.max_active:
+            oldest = pending_ids.pop(0)
+            self.prospects[oldest].status = "expired"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "max_active": self.max_active,
+            "prospects": {pid: _model_to_dict(p) for pid, p in self.prospects.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ProspectTracker":
+        tracker = cls(max_active=int(data.get("max_active", 20)))
+        for pid, p_dict in (data.get("prospects") or {}).items():
+            tracker.prospects[pid] = _model_from_dict(PendingProspect, p_dict)
+        return tracker
+
+
+# ==============================================================================
 # 4. 融合 PSI 内生动机槽与自我目标树的认知评估翻译官 (CognitiveAppraiser)
 # ==============================================================================
 
@@ -942,9 +1076,10 @@ class CognitiveAppraiser:
         self.llm_client = llm_client
         self.enable_llm = enable_llm
 
-        # 初始化 PSI 最底层内生动机槽与自我目标树
+        # 初始化 PSI 最底层内生动机槽、自我目标树与未决预期追踪器
         self.motive_tank = PSIMotiveTank(ocean=ocean)
         self.plan_tree = AutonomousPlanTree()
+        self.prospect_tracker = ProspectTracker()
         self.last_autonomous_report: Dict[str, Any] = {}
 
         # 初始化 LangChain 结构化链路（若环境已安装且未指定原生 OpenAI client）
@@ -1042,6 +1177,13 @@ class CognitiveAppraiser:
 
         motive_snap = self.motive_tank.snapshot()
         active_plans_view = self.plan_tree.get_active_plans_for_prompt(self.motive_tank)
+        active_prospects_view = self.prospect_tracker.get_active_prospects(now=now)
+        enriched_char_ctx = character_context
+        if active_prospects_view:
+            enriched_char_ctx = (
+                f"{character_context}\n- 当前活跃未决预期池 (Pending Prospects): "
+                f"{json.dumps(active_prospects_view, ensure_ascii=False)}"
+            ).strip()
 
         # 3. 执行结构化认知评估（优先使用配置的 LLM，失败或禁用时平滑回退至内生规则引擎）
         structured_result = self._invoke_appraisal_backend(
@@ -1050,7 +1192,7 @@ class CognitiveAppraiser:
             active_plans_view=active_plans_view,
             tool_result=tool_result,
             context=context,
-            character_context=character_context,
+            character_context=enriched_char_ctx,
             temperature=temperature,
         )
 
@@ -1072,11 +1214,40 @@ class CognitiveAppraiser:
         if structured_result.emergent_subgoal:
             self.plan_tree.graft_emergent_subgoal(structured_result.emergent_subgoal, self.motive_tank)
 
+        # 4.5 未决预期状态转移（登记新预期 或 结算已兑现/落空的预期）
+        resolved_prospect = None
+        if structured_result.prospect_status == "expected":
+            desc = structured_result.new_prospect_desc or user_input[:60]
+            exp_des = (
+                structured_result.desirability
+                if abs(structured_result.desirability) >= 0.1
+                else structured_result.future_desirability
+            )
+            if abs(exp_des) >= 0.1:
+                self.prospect_tracker.register_prospect(
+                    description=desc,
+                    expected_desirability=exp_des,
+                    now=now,
+                )
+        elif structured_result.prospect_status in ("confirmed", "disconfirmed"):
+            target_pid = structured_result.matched_prospect_id
+            if not target_pid and active_prospects_view:
+                target_pid = active_prospects_view[-1]["prospect_id"]
+            resolved_prospect = self.prospect_tracker.resolve_prospect(
+                target_pid, structured_result.prospect_status
+            )
+
         # 重新仲裁更新后的主导意图
         post_dominant = self.plan_tree.select_dominant_plan(self.motive_tank)
 
         # 5. 基于刺激抵达瞬间的匮乏水位，将内生动机偏置耦合调制到最终输出的统一 OCC 字典中
         occ_dict = self._modulate_occ_by_drives(structured_result, pre_tensions=pre_tensions)
+
+        # 若命中了历史未决预期，用其原 expected_desirability 校准 OCC 预期极性
+        # (例如原担忧 expected_desirability < 0 且 disconfirmed -> 精准触发 Relief；原期盼 > 0 且 disconfirmed -> Disappointment)
+        if resolved_prospect is not None:
+            occ_dict["desirability"] = round(resolved_prospect.expected_desirability, 3)
+            occ_dict["resolved_prospect_id"] = resolved_prospect.prospect_id
 
         # 6. 记录完整自主心理诊断快照供外部观测或注入 Prompt
         self.last_autonomous_report = {
@@ -1088,6 +1259,7 @@ class CognitiveAppraiser:
             "dominant_proactive_impulse": post_dominant.proactive_impulse if post_dominant else "",
             "motive_tank": self.motive_tank.snapshot(),
             "plan_tree": self.plan_tree.snapshot(self.motive_tank),
+            "active_prospects": self.prospect_tracker.get_active_prospects(now=now),
             "raw_drive_impacts": _model_to_dict(structured_result.drive_impacts),
             "emergent_subgoal": structured_result.emergent_subgoal,
         }
@@ -1126,9 +1298,9 @@ class CognitiveAppraiser:
                     tool_result=tool_result,
                 ) + (
                     "\n\n输出 JSON 必须包含字段：pragmatic_intent, subtext_summary, other_entity_name, "
-                    "desirability, blameworthiness, future_desirability, prospect_status, "
-                    "self_blameworthiness, other_desirability, other_relationship, appealingness, "
-                    "drive_impacts, plan_impacts, emergent_subgoal。"
+                    "matched_prospect_id, new_prospect_desc, desirability, blameworthiness, "
+                    "future_desirability, prospect_status, self_blameworthiness, other_desirability, "
+                    "other_relationship, appealingness, drive_impacts, plan_impacts, emergent_subgoal。"
                 )
                 resp = self.llm_client.chat.completions.create(
                     model=self.model_name,
@@ -1366,6 +1538,7 @@ class CognitiveAppraiser:
             "model_name": self.model_name,
             "motive_tank": self.motive_tank.to_dict(),
             "plan_tree": self.plan_tree.to_dict(),
+            "prospect_tracker": self.prospect_tracker.to_dict(),
         }
 
     @classmethod
@@ -1379,6 +1552,8 @@ class CognitiveAppraiser:
             instance.motive_tank = PSIMotiveTank.from_dict(data["motive_tank"])
         if "plan_tree" in data:
             instance.plan_tree = AutonomousPlanTree.from_dict(data["plan_tree"])
+        if "prospect_tracker" in data:
+            instance.prospect_tracker = ProspectTracker.from_dict(data["prospect_tracker"])
         return instance
 
 
