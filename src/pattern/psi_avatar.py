@@ -1,6 +1,6 @@
 from src.models.psi.bridge import PSI3DGlassBridge
 from src.logger_singleton import logger
-from src.models.psi.trait import NodeDict
+from src.models.psi.trait import NodeDict, build_default_occ_sensitivity
 from src.prompts.prompt_renderer import LLMPromptRenderer
 from openai.types.chat import (
     ChatCompletionSystemMessageParam,
@@ -13,7 +13,10 @@ from zoneinfo import ZoneInfo
 from dataclasses import asdict
 from src.message.message_hist import AvatarChatHistory
 from src.models.memory.memory_node import CoreMemoryNode
+from src.models.memory.retriever import MemoryRetriever
 from src.models.psi.appraiser import CognitiveAppraiser
+from src.models.psi.occ_modulator import DynamicOCCModulator
+from src.utils.util_json import get_now_time_iso
 import copy
 
 
@@ -50,6 +53,14 @@ class PsiAvatar:
             llm_client=llm_client,
             enable_llm=(llm_client is not None),
         )
+        # Phase 2: 心境一致性检索器 + 动态 OCC 参数调制器
+        self.retriever = MemoryRetriever()
+        self.occ_modulator = DynamicOCCModulator()
+        self.last_retrieved_traits: list[dict] = []
+        self.last_retrieved_memories: list[CoreMemoryNode] = []
+        self.last_modulation_trace: dict = {}
+        self._turns_since_consolidation: int = 0
+        self.max_core_memories: int = 200
 
     def attach_llm_client(self, llm_client, model_name: str | None = None) -> None:
         """为内置统一认知评估器挂载 LLM 客户端，避免降级为纯关键词规则或双脑分裂"""
@@ -59,8 +70,13 @@ class PsiAvatar:
         if model_name:
             self.appraiser.model_name = model_name
 
-    def _build_appraisal_character_context(self, speaker_id: str) -> str:
-        """构建注入统一认知评估器的角色背景与关系契约锚点"""
+    def _build_appraisal_character_context(
+        self,
+        speaker_id: str,
+        hit_traits: list[dict] | None = None,
+        hit_memories: list[dict] | None = None,
+    ) -> str:
+        """构建注入统一认知评估器的角色背景、关系契约以及本轮召回的相关特质与情感记忆"""
         current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
         mbti = current_state.get("mbti", "UNKNOWN")
         ocean_dna = current_state.get("ocean_dna", {})
@@ -70,11 +86,33 @@ class PsiAvatar:
             else f"A professional {self.profession}."
         )
         rel_str = self.renderer._format_relationship_context(current_state)
-        return (
-            f"- 角色名: {self.character_name} ({self.profession}, {mbti})\n"
-            f"- 核心背景: {core_lore}\n"
-            f"- 当前说话人关系契约:\n{rel_str}"
-        )
+
+        sections = [
+            f"- 角色名: {self.character_name} ({self.profession}, {mbti})",
+            f"- 核心背景: {core_lore}",
+            f"- 当前说话人关系契约:\n{rel_str}",
+        ]
+
+        if hit_traits:
+            trait_lines = []
+            for item in hit_traits[:5]:
+                t = item.get("trait", item)
+                trait_lines.append(
+                    f"  * [{t.get('domain')}] mode={t.get('action_mode')} weight={t.get('emotional_weight')} "
+                    f"entities={t.get('linked_entities')} (count={t.get('mention_count', 1)})"
+                )
+            sections.append("- 与当前话题相关的个人特质与禁忌:\n" + "\n".join(trait_lines))
+
+        if hit_memories:
+            mem_lines = []
+            for item in hit_memories[:4]:
+                m = item.get("memory", item)
+                mem_lines.append(
+                    f"  * [{m.memory_type} | cred={m.credibility:.2f} | valence={m.emotional_valence:+.2f}] {m.fact_summary}"
+                )
+            sections.append("- 被当前话题唤起的相关情感记忆:\n" + "\n".join(mem_lines))
+
+        return "\n".join(sections)
 
     def appraise_and_update(
         self,
@@ -87,12 +125,40 @@ class PsiAvatar:
         temperature: float = 0.15,
     ) -> dict:
         """
-        Phase 1 统一单点评估与状态内化主入口（彻底消灭双脑评估撕裂）：
-        1. 单次调用 CognitiveAppraiser.appraise() 同步产出 OCC 刺激 + 语用潜台词 + 动机/目标树更新；
-        2. 将同一份调制后的 OCC 字典直接写入 PSI3DGlassBridge 并按真实物理时间推进时钟。
+        Phase 2 完整闭环认知评估与状态内化主入口：
+        1. Mood-Congruent 检索：按话题相关性与当前心境召回 Top-K 特质与情感记忆；
+        2. 统一单点评估 (L4)：将召回的特质/记忆与关系契约注入评估器，产出 OCC 刺激 + 动机/目标树更新；
+        3. 动态 OCC 调制 (L3)：使用 DynamicOCCModulator 叠加特质敏感度与情感记忆唤起偏置；
+        4. 内化结算：写入 PSI3DGlassBridge 并按真实物理时间推进时钟。
         """
-        character_context = self._build_appraisal_character_context(speaker_id=speaker_id)
-        occ_appraisal = self.appraiser.appraise(
+        # 1. 心境一致性相关性检索（同步服务于 L4 评估、L3 数学调制与 L2 回复生成）
+        current_valence = self.engine.m_layer.valence
+        hit_traits = self.retriever.retrieve_traits(query=user_input, traits=self.trait_list, top_k=8)
+        hit_memories = self.retriever.retrieve_memories(
+            query=user_input,
+            memories=self.core_memories,
+            current_valence=current_valence,
+            speaker_id=speaker_id,
+            top_k=5,
+            now=now,
+        )
+
+        # 刷新被命中记忆的最近访问时间戳（抗遗忘巩固）
+        access_ts = now.isoformat() if now else get_now_time_iso()
+        for item in hit_memories:
+            if item["relevance"] >= self.occ_modulator.MEMORY_RELEVANCE_THRESHOLD:
+                item["memory"].last_accessed_at = access_ts
+
+        self.last_retrieved_traits = [item["trait"] for item in hit_traits]
+        self.last_retrieved_memories = [item["memory"] for item in hit_memories]
+
+        # 2. 统一单点认知评估（含 Level 3 PSI 内生动机调制）
+        character_context = self._build_appraisal_character_context(
+            speaker_id=speaker_id,
+            hit_traits=hit_traits,
+            hit_memories=hit_memories,
+        )
+        raw_occ_appraisal = self.appraiser.appraise(
             user_input=user_input,
             user_plans=user_plans,
             elapsed_minutes=elapsed_minutes,
@@ -102,14 +168,25 @@ class PsiAvatar:
             now=now,
             temperature=temperature,
         )
-        logger.debug(f"统一单点 OCC 评估结果: {occ_appraisal}")
+
+        # 3. 动态 OCC 调制管线（Level 1 特质敏感度 + Level 2 情感记忆唤起）
+        modulated_occ, mod_trace = self.occ_modulator.modulate(
+            raw_appraisal=raw_occ_appraisal,
+            hit_traits=hit_traits,
+            hit_memories=hit_memories,
+        )
+        self.last_modulation_trace = mod_trace
+        modulated_occ["_modulation_trace"] = mod_trace
+        logger.debug(f"统一单点动态调制 OCC 结果: {modulated_occ}")
+
+        # 4. 内化结算（含 Level 4 归一化认知滤网、22 情绪-心境联动与物理时钟推进）
         self.apply_appraisal_and_tick(
-            occ_appraisal,
+            modulated_occ,
             speaker_id=speaker_id,
             elapsed_minutes=elapsed_minutes,
             now=now,
         )
-        return occ_appraisal
+        return modulated_occ
 
     def get_reflect_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger",user_plans: list | None = None) -> list:
         """兼容旧调用方的 Payload 生成接口（推荐使用 appraise_and_update 统一单点评估）"""
@@ -170,8 +247,18 @@ class PsiAvatar:
         else:
             logger.warning("AvatarChatHistory 缺少 add_assistant_message/add_ai_message 方法，AI 回复未写入历史")
 
-    def get_common_chat_payload(self, context: str, user_input: str, speaker_id: str = "unknown_stranger") -> list:
-        """基于内化后的新状态，生成用于最终对话回复的 Prompt Payload（统一收口注入内生动机与自我目标议程）"""
+    def get_common_chat_payload(
+        self,
+        context: str,
+        user_input: str,
+        speaker_id: str = "unknown_stranger",
+        use_multi_turn: bool = True,
+    ) -> list:
+        """
+        基于内化后的新状态，生成用于最终对话回复的 Prompt Payload：
+        1. 优先使用本轮 Mood-Congruent 召回的 Top-K 特质与记忆（防 Prompt 膨胀）；
+        2. 默认组装标准 OpenAI multi-turn messages 列表（无历史时平滑兼容旧版 <context> 注入）。
+        """
         logger.debug(f"get_common_chat_payload  context: {context}  user_input: {user_input} speaker_id: {speaker_id}")
         current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
         agenda_block = (
@@ -179,27 +266,56 @@ class PsiAvatar:
             if hasattr(self, "appraiser") and self.appraiser is not None
             else ""
         )
+
+        # 使用本轮召回的相关 Top-K 特质与记忆；若尚未召回则即时检索
+        active_traits = self.last_retrieved_traits
+        if not active_traits and self.trait_list:
+            active_traits = [
+                item["trait"]
+                for item in self.retriever.retrieve_traits(query=user_input, traits=self.trait_list, top_k=8)
+            ]
+        active_memories = self.last_retrieved_memories
+        if not active_memories and self.core_memories:
+            active_memories = [
+                item["memory"]
+                for item in self.retriever.retrieve_memories(
+                    query=user_input,
+                    memories=self.core_memories,
+                    current_valence=self.engine.m_layer.valence,
+                    speaker_id=speaker_id,
+                    top_k=5,
+                )
+            ]
+
         system_prompt = self.renderer.render_system_prompt(
             current_state,
-            self.trait_list,
-            self.core_memories,
+            active_traits,
+            active_memories,
             agenda_prompt_block=agenda_block,
         )
         logger.debug(f"get_response_payload system_prompt: {system_prompt}")
-
-        # 把 speaker_id 同步记录进对话历史
-        # self.message_history.add_user_message(user_input, speaker=speaker_id)
         logger.debug(f"[{self.character_name} ({self.engine.p_layer.mbti})] Before: {current_state}")
-        return [
+
+        messages: list = [
             ChatCompletionSystemMessageParam(
                 role="system",
                 content=f"{system_prompt}\n\n⚠️ CRITICAL OUTPUT CONSTRAINT:\n- Keep your response extremely brief, casual, and punchy.\n- Do NOT exceed 200 words under any circumstances"
-            ),
-            ChatCompletionUserMessageParam(
-                role="user",
-                content=f"<context>{context}</context>\n<user_input>{user_input}</user_input>"
-            ),
+            )
         ]
+
+        # 标准多轮 messages 组装
+        if use_multi_turn and self.message_history.history:
+            for turn in self.message_history.to_openai_messages(max_turns=8):
+                if turn["role"] == "assistant":
+                    messages.append(ChatCompletionAssistantMessageParam(role="assistant", content=turn["content"]))
+                else:
+                    messages.append(ChatCompletionUserMessageParam(role="user", content=turn["content"]))
+            messages.append(ChatCompletionUserMessageParam(role="user", content=user_input))
+        else:
+            user_content = f"<context>{context}</context>\n<user_input>{user_input}</user_input>" if context else user_input
+            messages.append(ChatCompletionUserMessageParam(role="user", content=user_content))
+
+        return messages
 
     def render_autonomous_agenda_prompt(self) -> str:
         """代理暴露内生动机与自我目标议程片段，兼容外部按需读取"""
@@ -314,6 +430,10 @@ class PsiAvatar:
                     existing_trait["emotional_weight"] = max(old_weight, new_weight)
                     existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
                     existing_trait["last_updated"] = update_time
+                    existing_trait["occ_sensitivity"] = build_default_occ_sensitivity(
+                        existing_trait.get("domain", domain),
+                        existing_trait.get("action_mode", "neutral"),
+                    )
 
                 # 将未覆盖的新组合键关联到首个命中的已有对象
                 primary_obj = next(iter(matched_objects.values()))
@@ -332,6 +452,10 @@ class PsiAvatar:
                 chunk_copy["is_ambivalent"] = False
                 chunk_copy["mention_count"] = 1
                 chunk_copy["last_updated"] = update_time
+                chunk_copy.setdefault(
+                    "occ_sensitivity",
+                    build_default_occ_sensitivity(chunk_copy.get("domain", "preference"), init_mode),
+                )
                 for k in composite_keys:
                     trait_map[k] = chunk_copy
 
@@ -355,15 +479,29 @@ class PsiAvatar:
         """
         return LLMPromptRenderer.extract_cognitive_dissonances(self.trait_list)
 
-    def update_memory(self, memory_data: list, update_time: str) -> str:
+    def update_memory(
+        self,
+        memory_data: list,
+        update_time: str,
+        emotion_context: dict | None = None,
+    ) -> str:
         """
-        将双轨提取出的精细化记忆节点进行去重合并、可信度升级（如传闻被亲历证实）并存入 self.core_memories
+        将双轨提取出的精细化记忆节点进行去重合并、可信度升级（如传闻被亲历证实）、
+        自动锚定当前情绪快照与说话人，并在超限时按遗忘曲线修剪低显著度琐事。
         """
         if not memory_data:
             return "no_memory_found"
 
         chunks_to_process = memory_data if isinstance(memory_data, list) else [memory_data]
         has_new = False
+
+        ctx = emotion_context or {}
+        ctx_valence = float(ctx.get("emotional_valence", self.engine.m_layer.valence))
+        ctx_arousal = max(0.0, min(1.0, abs(float(ctx.get("emotional_arousal", self.engine.m_layer.arousal)))))
+        ctx_dom_emos = dict(ctx.get("dominant_emotions") or {})
+        ctx_speaker = str(ctx.get("speaker_id") or "").strip()
+        max_emo = max((float(v) for v in ctx_dom_emos.values()), default=0.0)
+        init_salience = round(max(0.4, min(1.0, 0.4 + 0.5 * max_emo)), 3)
 
         for chunk in chunks_to_process:
             if not isinstance(chunk, dict):
@@ -378,70 +516,169 @@ class PsiAvatar:
             perspective = chunk.get("perspective_focus", "first_person")
             entities = [str(e).lower() for e in chunk.get("involved_entities", [])]
             time_ind = chunk.get("time_indicator", "past")
+            speakers = [str(s) for s in (chunk.get("involved_speakers") or []) if str(s).strip()]
+            if ctx_speaker and ctx_speaker != "unknown_stranger" and ctx_speaker not in speakers:
+                speakers.append(ctx_speaker)
 
             # 🌟 1. 基于【记忆本体类型 + 核心实体集合 + 事实文本】构建去重检索
             matched_mem = None
             new_entity_set = set(entities)
 
             for existing in self.core_memories:
-                # 兼容 existing 为 dataclass 实例或纯 dict
                 ex_dict = asdict(existing) if hasattr(existing, "__dataclass_fields__") else existing
                 ex_fact = ex_dict.get("fact_summary", "")
                 ex_entities = set(ex_dict.get("involved_entities", []))
 
-                # 判定同一件事：事实文本完全相同，或核心实体高度重合且描述高度相似
                 is_same_fact = (ex_fact == fact) or (
-                        new_entity_set and new_entity_set == ex_entities and (fact in ex_fact or ex_fact in fact)
+                    new_entity_set and new_entity_set == ex_entities and (fact in ex_fact or ex_fact in fact)
                 )
                 if is_same_fact:
                     matched_mem = existing
                     break
 
             if matched_mem is not None:
-                # 记忆强化与可信度升级（如梦境/传闻被亲历证实）
                 if credibility > matched_mem.credibility:
                     logger.info(
-                        f"📈 [记忆可信度升级] '{fact}' 可信度从 {matched_mem.credibility} 提升至 {credibility} ({mem_type})")
+                        f"📈 [记忆可信度升级] '{fact}' 可信度从 {matched_mem.credibility} 提升至 {credibility} ({mem_type})"
+                    )
                     matched_mem.credibility = credibility
                     matched_mem.memory_type = mem_type
                     matched_mem.fact_summary = fact
                 matched_mem.mention_count += 1
+                matched_mem.salience = round(min(1.0, matched_mem.salience + 0.08), 3)
                 matched_mem.last_updated = update_time
+                matched_mem.last_accessed_at = update_time
+                for sp in speakers:
+                    if sp not in matched_mem.involved_speakers:
+                        matched_mem.involved_speakers.append(sp)
+                # 若本次情绪冲击更强烈，刷新情感锚点
+                if max_emo > max((float(v) for v in (matched_mem.dominant_emotions or {}).values()), default=0.0):
+                    matched_mem.emotional_valence = round(ctx_valence, 3)
+                    matched_mem.emotional_arousal = round(ctx_arousal, 3)
+                    matched_mem.dominant_emotions = {k: round(float(v), 3) for k, v in ctx_dom_emos.items()}
             else:
+                node_valence = float(chunk.get("emotional_valence", ctx_valence))
+                node_arousal = float(chunk.get("emotional_arousal", ctx_arousal))
+                node_dom_emos = chunk.get("dominant_emotions") or {
+                    k: round(float(v), 3) for k, v in ctx_dom_emos.items()
+                }
                 new_node = CoreMemoryNode(
                     fact_summary=fact,
                     memory_type=mem_type,
                     credibility=credibility,
                     perspective_focus=perspective,
                     involved_entities=entities,
+                    involved_speakers=speakers,
                     time_indicator=time_ind,
+                    emotional_valence=round(max(-1.0, min(1.0, node_valence)), 3),
+                    emotional_arousal=round(max(0.0, min(1.0, node_arousal)), 3),
+                    dominant_emotions=node_dom_emos,
+                    salience=float(chunk.get("salience", init_salience)),
                     mention_count=1,
                     created_at=update_time,
-                    last_updated=update_time
+                    last_updated=update_time,
+                    last_accessed_at=update_time,
                 )
                 self.core_memories.append(new_node)
                 has_new = True
-                logger.info(f"📖 新增精细化记忆节点 [{mem_type} | 可信度:{credibility}]: {fact}")
+                logger.info(
+                    f"📖 新增情感锚定记忆节点 [{mem_type} | cred:{credibility} | v:{new_node.emotional_valence:+.2f}]: {fact}"
+                )
 
-        # 同步调整 export_avatar_state 中的序列化兼容（兼容 dict 与 dataclass）
+        self._prune_memories_if_needed()
         return "new_memory_found" if has_new else "memory_reinforced"
 
-    def append_new_trait(self, trait_text: str, temperature: float=0.15) -> str:
+    def _prune_memories_if_needed(self) -> None:
+        """记忆超限时按艾宾浩斯留存权重淘汰低显著度琐事，保护高频亲历核心记忆"""
+        if len(self.core_memories) <= self.max_core_memories:
+            return
+        now_dt = datetime.now(ZoneInfo("Asia/Shanghai")).replace(microsecond=0)
+
+        def _retention_score(node: CoreMemoryNode) -> float:
+            # 高可信度且高频提及的核心记忆获得额外保护权重
+            core_shield = 1.0 if (node.credibility >= 0.95 and node.mention_count >= 3) else 0.0
+            recency = self.retriever.compute_recency(
+                node.last_accessed_at or node.last_updated or node.created_at,
+                node.salience,
+                now_dt,
+            )
+            return core_shield + 0.6 * node.salience + 0.4 * recency
+
+        self.core_memories.sort(key=_retention_score, reverse=True)
+        self.core_memories = self.core_memories[: self.max_core_memories]
+
+    def should_consolidate_turn(self, user_input: str, speaker_id: str = "unknown_stranger") -> bool:
+        """
+        异步双轨巩固触发门控（避免无意义寒暄浪费 Token）：
+        满足以下任一条件即触发：
+        1. 本轮存在显著情绪峰值 (>= 0.35)；
+        2. 用户输入长度 >= 15 字符；
+        3. 距离上次巩固已累计满 3 轮对话。
+        """
+        self._turns_since_consolidation += 1
+        speaker_emos = self.engine.e_layer.get_emotions_for_speaker(speaker_id)
+        max_emo = max((float(v) for v in speaker_emos.values()), default=0.0)
+        if max_emo >= 0.35 or len((user_input or "").strip()) >= 15 or self._turns_since_consolidation >= 3:
+            return True
+        return False
+
+    def consolidate_turn(
+        self,
+        user_input: str,
+        assistant_reply: str = "",
+        speaker_id: str = "unknown_stranger",
+        temperature: float = 0.15,
+    ) -> str:
+        """
+        执行单轮双轨特质与情感记忆巩固（可由 AvatarOrchestrator 异步线程调用）：
+        自动捕获本轮结算后的心境效价与 Top-2 主导情绪锚定写入新记忆节点。
+        """
+        if self.trait_factory is None:
+            return "no_trait_factory"
+
+        self._turns_since_consolidation = 0
+        speaker_emos = self.engine.e_layer.get_emotions_for_speaker(speaker_id)
+        top_emos = dict(
+            sorted(
+                ((k, round(float(v), 3)) for k, v in speaker_emos.items() if float(v) >= 0.15),
+                key=lambda x: x[1],
+                reverse=True,
+            )[:2]
+        )
+        emotion_context = {
+            "emotional_valence": self.engine.m_layer.valence,
+            "emotional_arousal": max(0.0, self.engine.m_layer.arousal),
+            "dominant_emotions": top_emos,
+            "speaker_id": speaker_id,
+        }
+
+        combined_text = (
+            f"说话人({speaker_id}): {user_input}\n{self.character_name}回复: {assistant_reply}"
+            if assistant_reply
+            else user_input
+        )
+        return self.append_new_trait(combined_text, temperature=temperature, emotion_context=emotion_context)
+
+    def append_new_trait(
+        self,
+        trait_text: str,
+        temperature: float = 0.15,
+        emotion_context: dict | None = None,
+    ) -> str:
         logger.debug(f"append_new_trait trait_text: {trait_text}...begin")
         message_list = self.get_trait_payload("", trait_text)
         if self.trait_factory is None:
             logger.error(f"append_new_trait message: {trait_text} no trait factory")
             return trait_text
 
-        # 1. 通过大模型获取规范化的特质节点列表
+        # 1. 通过大模型获取规范化的特质节点与记忆节点列表
         trait_node, memory_node = self.trait_factory.normalize_new_chunk(message_list, temperature=temperature)
-        # 安全提取大模型吐出的元数据参数
         new_trait_list = trait_node.get("normalized_params")
         trait_time = trait_node.get("timestamp")
         new_memory_list = memory_node.get("normalized_params")
         memory_time = memory_node.get("timestamp")
-        self.update_trait(new_trait_list,trait_time)
-        self.update_memory(new_memory_list,memory_time)
+        self.update_trait(new_trait_list, trait_time)
+        self.update_memory(new_memory_list, memory_time, emotion_context=emotion_context)
         return "success"
 
     def export_avatar_state(self) -> dict:

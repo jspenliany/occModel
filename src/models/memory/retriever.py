@@ -75,7 +75,7 @@ class MemoryRetriever:
     Phase 2 心境一致性相关性检索器 (Mood-Congruent Retriever)：
     1. 记忆检索综合考量：话题相关性(0.45) + 可信度(0.20) + 时间近因(0.15) + 心境一致性(0.20) + 说话人关联加成；
     2. 特质检索综合考量：实体精确/子串命中 + 标签命中 + 执念深度(mention_count)；
-    3. 零外部向量库依赖即可工作，同时预留可选 embedding_fn 接口无缝升级语义检索。
+    3. 零外部向量库依赖即可工作，同时预留可选 embedding_fn 接口无缝升级语义检索。  重要
     """
 
     def __init__(self, embedding_fn: Optional[Callable[[str], List[float]]] = None):
