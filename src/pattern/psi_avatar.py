@@ -59,6 +59,7 @@ class PsiAvatar:
         self.last_retrieved_traits: list[dict] = []
         self.last_retrieved_memories: list[CoreMemoryNode] = []
         self.last_modulation_trace: dict = {}
+        self.last_appraisal_result: dict = {}
         self._turns_since_consolidation: int = 0
         self.max_core_memories: int = 200
 
@@ -177,6 +178,7 @@ class PsiAvatar:
         )
         self.last_modulation_trace = mod_trace
         modulated_occ["_modulation_trace"] = mod_trace
+        self.last_appraisal_result = dict(modulated_occ)
         logger.debug(f"统一单点动态调制 OCC 结果: {modulated_occ}")
 
         # 4. 内化结算（含 Level 4 归一化认知滤网、22 情绪-心境联动与物理时钟推进）
@@ -238,7 +240,9 @@ class PsiAvatar:
         return self.appraiser.tick_idle_and_propose(elapsed_minutes=elapsed_minutes, now=now)
 
     def record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
-        """在对话生成成功后，成对写入用户与 AI 的对话历史"""
+        """在对话生成成功后，成对写入对话历史，并推进已表达的内生议程（防每轮机械复读催睡）"""
+        if not (user_input or "").strip():
+            return
         self.message_history.add_user_message(user_input, speaker=speaker_id)
         if hasattr(self.message_history, "add_assistant_message"):
             self.message_history.add_assistant_message(assistant_reply)
@@ -246,6 +250,10 @@ class PsiAvatar:
             self.message_history.add_ai_message(assistant_reply)
         else:
             logger.warning("AvatarChatHistory 缺少 add_assistant_message/add_ai_message 方法，AI 回复未写入历史")
+
+        # 若本轮存在活跃的内生主导意图（如争取离线休整），表达后推进 50% 进度并适度泄放张力，满 2 轮自动达成闭环不再复读
+        if hasattr(self, "appraiser") and self.appraiser is not None:
+            self.appraiser.mark_dominant_plan_expressed(progress_step=0.50)
 
     def get_common_chat_payload(
         self,
@@ -256,16 +264,19 @@ class PsiAvatar:
     ) -> list:
         """
         基于内化后的新状态，生成用于最终对话回复的 Prompt Payload：
-        1. 优先使用本轮 Mood-Congruent 召回的 Top-K 特质与记忆（防 Prompt 膨胀）；
-        2. 默认组装标准 OpenAI multi-turn messages 列表（无历史时平滑兼容旧版 <context> 注入）。
+        1. 注入实时生理疲劳水位，彻底消除“极度疲劳却要求长篇激情演讲”的指令撞车；
+        2. 优先使用本轮 Mood-Congruent 召回的 Top-K 特质与记忆（防 Prompt 膨胀）；
+        3. 默认组装标准 OpenAI multi-turn messages 列表（无历史时平滑兼容旧版 <context> 注入）。
         """
         logger.debug(f"get_common_chat_payload  context: {context}  user_input: {user_input} speaker_id: {speaker_id}")
         current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
-        agenda_block = (
-            self.appraiser.render_autonomous_agenda_prompt()
-            if hasattr(self, "appraiser") and self.appraiser is not None
-            else ""
-        )
+        if hasattr(self, "appraiser") and self.appraiser is not None:
+            current_state["physiological_fatigue"] = round(
+                self.appraiser.motive_tank.slots["physiological_fatigue"].tension, 3
+            )
+            agenda_block = self.appraiser.render_autonomous_agenda_prompt()
+        else:
+            agenda_block = ""
 
         # 使用本轮召回的相关 Top-K 特质与记忆；若尚未召回则即时检索
         active_traits = self.last_retrieved_traits
@@ -609,16 +620,19 @@ class PsiAvatar:
 
     def should_consolidate_turn(self, user_input: str, speaker_id: str = "unknown_stranger") -> bool:
         """
-        异步双轨巩固触发门控（避免无意义寒暄浪费 Token）：
+        异步双轨巩固触发门控（拦截空白输入，避免普通寒暄浪费 Token）：
         满足以下任一条件即触发：
-        1. 本轮存在显著情绪峰值 (>= 0.35)；
-        2. 用户输入长度 >= 15 字符；
-        3. 距离上次巩固已累计满 3 轮对话。
+        1. 本轮实际新激发的即时情绪火花峰值 (>= 0.35)；
+        2. 用户有效输入长度 >= 15 字符；
+        3. 距离上次巩固已累计满 3 轮有效对话。
         """
+        clean_input = (user_input or "").strip()
+        if not clean_input:
+            return False
         self._turns_since_consolidation += 1
-        speaker_emos = self.engine.e_layer.get_emotions_for_speaker(speaker_id)
-        max_emo = max((float(v) for v in speaker_emos.values()), default=0.0)
-        if max_emo >= 0.35 or len((user_input or "").strip()) >= 15 or self._turns_since_consolidation >= 3:
+        turn_sparks = getattr(self.engine.e_layer, "last_turn_sparks", {}) or {}
+        max_spark = max((float(v) for v in turn_sparks.values()), default=0.0)
+        if max_spark >= 0.35 or len(clean_input) >= 15 or self._turns_since_consolidation >= 3:
             return True
         return False
 
@@ -631,23 +645,39 @@ class PsiAvatar:
     ) -> str:
         """
         执行单轮双轨特质与情感记忆巩固（可由 AvatarOrchestrator 异步线程调用）：
-        自动捕获本轮结算后的心境效价与 Top-2 主导情绪锚定写入新记忆节点。
+        严格锚定【本轮事件自身的即时情绪火花与即时 OCC 效价】，彻底杜绝把前几轮残留的全局愉悦贴到本轮负面事件上。
         """
         if self.trait_factory is None:
             return "no_trait_factory"
+        if not (user_input or "").strip():
+            return "empty_input_skipped"
 
         self._turns_since_consolidation = 0
-        speaker_emos = self.engine.e_layer.get_emotions_for_speaker(speaker_id)
+        turn_sparks = getattr(self.engine.e_layer, "last_turn_sparks", {}) or {}
         top_emos = dict(
             sorted(
-                ((k, round(float(v), 3)) for k, v in speaker_emos.items() if float(v) >= 0.15),
+                ((k, round(float(v), 3)) for k, v in turn_sparks.items() if float(v) >= 0.12),
                 key=lambda x: x[1],
                 reverse=True,
             )[:2]
         )
+
+        # 计算本轮事件的纯净即时效价：综合本轮调制后 desirability、blameworthiness 与即时心境投影增量
+        last_occ = self.last_appraisal_result or {}
+        turn_des = float(last_occ.get("desirability", 0.0))
+        turn_blame = float(last_occ.get("blameworthiness", 0.0))
+        turn_app = float(last_occ.get("appealingness", 0.0))
+        turn_dv = float(getattr(self.engine.e_layer, "last_turn_valence_delta", 0.0))
+        turn_da = abs(float(getattr(self.engine.e_layer, "last_turn_arousal_delta", 0.0)))
+
+        raw_event_valence = 0.55 * turn_des + 0.25 * turn_blame + 0.20 * turn_app
+        if abs(raw_event_valence) < 0.05 and abs(turn_dv) >= 0.05:
+            raw_event_valence = max(-1.0, min(1.0, turn_dv * 2.5))
+        event_valence = round(max(-1.0, min(1.0, raw_event_valence)), 3)
+
         emotion_context = {
-            "emotional_valence": self.engine.m_layer.valence,
-            "emotional_arousal": max(0.0, self.engine.m_layer.arousal),
+            "emotional_valence": event_valence,
+            "emotional_arousal": round(max(0.0, min(1.0, turn_da * 2.5)), 3),
             "dominant_emotions": top_emos,
             "speaker_id": speaker_id,
         }

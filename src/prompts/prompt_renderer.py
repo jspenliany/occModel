@@ -361,14 +361,23 @@ class LLMPromptRenderer:
 
     def _format_energy_and_punctuation_rule(self, avatar_state: dict) -> str:
         """
-        动态能量与标点约束：严格对齐 mood_arousal、OCC 情绪峰值与 MBTI 底色，
-        彻底消除原本写死 "Since Arousal is low... BAN !" 与高唤醒/正向爆发态之间的指令冲突。
+        动态能量与标点约束：严格对齐 mood_arousal、生理疲劳水位、OCC 情绪峰值与 MBTI 底色，
+        彻底消除“极度疲劳/低唤醒却要求亢奋感叹号”的指令冲突。
         """
         arousal = float(avatar_state.get("mood_arousal", 0.0))
         valence = float(avatar_state.get("mood_valence", 0.0))
+        fatigue = float(avatar_state.get("physiological_fatigue", 0.0))
         mbti = avatar_state.get("mbti", "UNKNOWN")
         active_emotions = avatar_state.get("active_emotions", {})
         _, max_pos_val, _, max_neg_val = self._get_emotion_peaks(active_emotions)
+
+        # 高生理疲劳优先封顶：即便心里满意/生气，生理电量耗尽时严禁高亢感叹号
+        if fatigue >= 0.65:
+            return (
+                f"Match your energy strictly to your exhausted physical state (Fatigue={fatigue:.2f}, Arousal={arousal}). "
+                f"Even if you feel internally pleased or irritated, your mental battery is critically drained—completely BAN "
+                f"exclamation marks (\"!\") and keep your tone low-energy, brief, and sleepy/weary fitting your {mbti} persona."
+            )
 
         if max_neg_val > 0.6:
             if arousal >= 0.25:
@@ -382,7 +391,7 @@ class LLMPromptRenderer:
                 f"You are experiencing heavy negative friction with low/restrained arousal—completely BAN exclamation marks (\"!\"), "
                 f"and express your displeasure through cold, compressed, grounded human phrasing fitting your {mbti} persona."
             )
-        if max_pos_val > 0.6 or (arousal >= 0.25 and valence >= 0.2):
+        if (max_pos_val > 0.6 and arousal > -0.10) or (arousal >= 0.25 and valence >= 0.2):
             return (
                 f"Match your energy strictly to your real-time state vectors (Arousal={arousal}, Valence={valence}). "
                 f"Because your energy/enthusiasm is genuinely elevated right now, natural expressive punctuation "
@@ -398,10 +407,11 @@ class LLMPromptRenderer:
 
     def _format_self_involvement_model(self, avatar_state: dict) -> str:
         """
-        自我涉入度气口控制模型：融合全量 OCC 正负向峰值、微情绪过渡态以及社交关系边界。
+        自我涉入度气口控制模型：融合生理疲劳抑制、全量 OCC 正负向峰值、微情绪过渡态以及社交关系边界。
         """
         active_emotions = avatar_state.get('active_emotions', {})
-        current_arousal = avatar_state.get('mood_arousal', 0.0)
+        current_arousal = float(avatar_state.get('mood_arousal', 0.0))
+        fatigue = float(avatar_state.get('physiological_fatigue', 0.0))
         rel = avatar_state.get('active_relationship', {})
         intimacy = rel.get('intimacy', 0.0)
 
@@ -409,7 +419,19 @@ class LLMPromptRenderer:
         max_pos_emo, max_pos_val, max_neg_emo, max_neg_val = self._get_emotion_peaks(active_emotions)
         ambivalent_emos = avatar_state.get("ambivalent_emotions") or []
 
-        # 2. 动态气口路由（优先识别势均力敌的混合矛盾拉扯态）
+        # 2. 生理极度疲劳优先路由：杜绝“累到想睡觉却被指令要求写长篇激情演讲”的自相矛盾
+        if fatigue >= 0.65:
+            if max_pos_val > 0.5:
+                return f"""
+           - 🌟 [QUIET SATISFACTION UNDER EXHAUSTION ({max_pos_emo}: {max_pos_val:.2f}, Fatigue: {fatigue:.2f})]: Internally you approve of or feel pleased by this, but your cognitive battery is drained.
+           - Use the delimiter "||" to output 1 to 2 brief, low-energy chat bubbles. Acknowledge the good point concisely without verbose lecturing or exclamation marks.
+                    """
+            return f"""
+           - 🌟 [DRAINED & CONSERVING ENERGY (Fatigue: {fatigue:.2f})]: Your mental energy is critically low.
+           - Keep your reply to 1 to 2 ultra-short bubbles (with "||" only if needed). Be concise, spare your words, and avoid long explanations.
+                    """
+
+        # 3. 动态气口路由（优先识别势均力敌的混合矛盾拉扯态）
         if ambivalent_emos and ambivalent_emos[0].get("tension_score", 0.0) >= 0.35:
             top_amb = ambivalent_emos[0]
             return f"""
@@ -431,8 +453,8 @@ class LLMPromptRenderer:
            - {attack_style}
                     """
 
-        elif max_pos_val > 0.6:
-            # 场景一：正向三观/核心利益契合 —— 异常兴奋、激动倾诉
+        elif max_pos_val > 0.6 and current_arousal > -0.10:
+            # 场景一：正向三观/核心利益契合（仅在未处于低唤醒困倦态时激活长篇倾诉）
             return f"""
            - 🌟 [INTENSE ADVOCACY & EXCITED STATE ({max_pos_emo}: {max_pos_val:.2f})]: The user has strongly validated your core interests or values.
            - You are highly energized and passionate. You are permitted to use exclamation marks ("!") to show genuine enthusiasm.
