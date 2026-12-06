@@ -597,19 +597,18 @@ class LLMPromptRenderer:
 
         #get core_lore
         core_lore = self.lore_factory.create_core_lore(self.profession, mbti, ocean_dna)
-        #get traits & cognitive dissonance
-        trait_str = "None"
+        # get traits & cognitive dissonance (保留上游检索器的直接+间接相关性排序，不再按 mention_count 强行重排)
+        trait_str = "None (No specific personal traits triggered by the current topic)"
         dissonance_section = ""
         if trait_list:
-            logger.debug(f"trait_list...size = {len(trait_list)}")
-            sorted_traits = sorted(trait_list, key=lambda x: x.get("mention_count", 1), reverse=True)
-            trait_str = "\n".join([self._format_trait_intensity(t) for t in sorted_traits])
+            logger.debug(f"trait_list (relevant hits)...size = {len(trait_list)}")
+            trait_str = "\n".join([self._format_trait_intensity(t) for t in trait_list])
             dissonance_section = self._format_cognitive_dissonance_section(trait_list)
             logger.debug(f"Interpreting trait list: {trait_str}")
-        # get memory
-        memory_str = "None"
+        # get memory (仅渲染与本轮直接/间接相关的记忆)
+        memory_str = "None (No past memories triggered by the current topic)"
         if memories_list:
-            logger.debug(f"memories_list...size = {len(memories_list)}")
+            logger.debug(f"memories_list (relevant hits)...size = {len(memories_list)}")
             memory_str = self._format_memories(memories_list)
             logger.debug(f"Interpreting memory list: {memory_str}")
         # 渲染当前对话者的社交关系契约与表里分离社交面具策略 (Phase 3 Display Rules)

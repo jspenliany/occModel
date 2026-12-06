@@ -204,16 +204,29 @@ class PsiAvatar:
             ),
         ]
 
-    def get_trait_payload(self, context: str, user_input: str) -> list:
-        """生成用于让大模型评估虚拟人特质的请求 Payload"""
-        trait_prompt = self.renderer.render_trait_prompt()
-        logger.debug(f"get_reflect_payload  reflect_prompt: {trait_prompt}")
+    def get_trait_payload(self, context: str, user_input: str, source_mode: str = "self_lore") -> list:
+        """
+        生成用于让大模型双轨抽取特质与事实记忆的请求 Payload：
+        - source_mode == "self_lore"：封装在 <character_lore character="{self.character_name}"> 标签中，杜绝误认为“用户”；
+        - source_mode == "dialogue"：封装在 <dialogue_transcript> 标签中，按显式说话人区分归属。
+        """
+        trait_prompt = self.renderer.render_trait_prompt(source_mode=source_mode)
+        logger.debug(f"get_trait_payload ({source_mode}) trait_prompt: {trait_prompt}")
+        if source_mode == "dialogue":
+            body = (
+                f"<context>{context}</context>\n<dialogue_transcript>\n{user_input}\n</dialogue_transcript>"
+                if context
+                else f"<dialogue_transcript>\n{user_input}\n</dialogue_transcript>"
+            )
+        else:
+            body = (
+                f"<character_lore character=\"{self.character_name}\">\n"
+                f"以下内容全部是虚拟人 {self.character_name} 本人的个人设定与经历：\n{user_input}\n"
+                f"</character_lore>"
+            )
         return [
             ChatCompletionSystemMessageParam(role="system", content=trait_prompt),
-            ChatCompletionUserMessageParam(
-                role="user",
-                content=f"<context>{context}</context>\n<user_input>{user_input}</user_input>"
-            ),
+            ChatCompletionUserMessageParam(role="user", content=body),
         ]
 
     def apply_appraisal_and_tick(
@@ -253,7 +266,7 @@ class PsiAvatar:
 
         # 若本轮存在活跃的内生主导意图（如争取离线休整），表达后推进 50% 进度并适度泄放张力，满 2 轮自动达成闭环不再复读
         if hasattr(self, "appraiser") and self.appraiser is not None:
-            self.appraiser.mark_dominant_plan_expressed(progress_step=0.49)
+            self.appraiser.mark_dominant_plan_expressed(progress_step=0.50)
 
     def get_common_chat_payload(
         self,
@@ -278,16 +291,14 @@ class PsiAvatar:
         else:
             agenda_block = ""
 
-        # 使用本轮召回的相关 Top-K 特质与记忆；若尚未召回则即时检索
-        active_traits = self.last_retrieved_traits
-        if not active_traits and self.trait_list:
-            active_traits = [
-                item["trait"]
-                for item in self.retriever.retrieve_traits(query=user_input, traits=self.trait_list, top_k=8)
-            ]
-        active_memories = self.last_retrieved_memories
-        if not active_memories and self.core_memories:
-            active_memories = [
+        # 严格按当前 user_input 动态检索【直接相关(关键词/实体) + 间接相关(语义簇/向量)】的特质与记忆（拒绝无条件硬塞前8条）
+        active_traits = (
+            [item["trait"] for item in self.retriever.retrieve_traits(query=user_input, traits=self.trait_list, top_k=6)]
+            if self.trait_list
+            else []
+        )
+        active_memories = (
+            [
                 item["memory"]
                 for item in self.retriever.retrieve_memories(
                     query=user_input,
@@ -297,6 +308,11 @@ class PsiAvatar:
                     top_k=5,
                 )
             ]
+            if self.core_memories
+            else []
+        )
+        self.last_retrieved_traits = active_traits
+        self.last_retrieved_memories = active_memories
 
         system_prompt = self.renderer.render_system_prompt(
             current_state,
@@ -685,18 +701,24 @@ class PsiAvatar:
         combined_text = (
             f"说话人({speaker_id}): {user_input}\n{self.character_name}回复: {assistant_reply}"
             if assistant_reply
-            else user_input
+            else f"说话人({speaker_id}): {user_input}"
         )
-        return self.append_new_trait(combined_text, temperature=temperature, emotion_context=emotion_context)
+        return self.append_new_trait(
+            combined_text,
+            temperature=temperature,
+            emotion_context=emotion_context,
+            source_mode="dialogue",
+        )
 
     def append_new_trait(
         self,
         trait_text: str,
         temperature: float = 0.15,
         emotion_context: dict | None = None,
+        source_mode: str = "self_lore",
     ) -> str:
-        logger.debug(f"append_new_trait trait_text: {trait_text}...begin")
-        message_list = self.get_trait_payload("", trait_text)
+        logger.debug(f"append_new_trait ({source_mode}) trait_text: {trait_text}...begin")
+        message_list = self.get_trait_payload("", trait_text, source_mode=source_mode)
         if self.trait_factory is None:
             logger.error(f"append_new_trait message: {trait_text} no trait factory")
             return trait_text
@@ -705,8 +727,18 @@ class PsiAvatar:
         trait_node, memory_node = self.trait_factory.normalize_new_chunk(message_list, temperature=temperature)
         new_trait_list = trait_node.get("normalized_params")
         trait_time = trait_node.get("timestamp")
-        new_memory_list = memory_node.get("normalized_params")
+        new_memory_list = memory_node.get("normalized_params") or []
         memory_time = memory_node.get("timestamp")
+
+        # 防御性主语纠偏：在 self_lore（角色自身设定注入）模式下，若模型惯性残留了“用户”主语前缀，自动纠正为角色真名
+        if source_mode == "self_lore" and isinstance(new_memory_list, list):
+            for mem_item in new_memory_list:
+                if isinstance(mem_item, dict):
+                    fact_raw = str(mem_item.get("fact_summary") or "").strip()
+                    if fact_raw.startswith("用户"):
+                        mem_item["fact_summary"] = f"{self.character_name} {fact_raw[2:].lstrip()}".strip()
+                    mem_item["perspective_focus"] = "first_person"
+
         self.update_trait(new_trait_list, trait_time)
         self.update_memory(new_memory_list, memory_time, emotion_context=emotion_context)
         return "success"
