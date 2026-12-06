@@ -153,6 +153,10 @@ class OCCEmotionLayer:
         self.last_speaker_id: str = "unknown_stranger"
         self.decay_rate: float = 0.25
         self.last_updated_at: datetime = initial_time or _now_shanghai()
+        # 记录最近一轮事件实际新激发的即时情绪火花与即时心境增量（供记忆情感印记精准锚定，防历史残留串味）
+        self.last_turn_sparks: Dict[str, float] = {}
+        self.last_turn_valence_delta: float = 0.0
+        self.last_turn_arousal_delta: float = 0.0
 
         # 维护兼容旧调用方的动态代理字典
         self.active_emotions: _DirectedEmotionProxy = _DirectedEmotionProxy(self)
@@ -613,7 +617,8 @@ class OCCEmotionLayer:
                 turn_sparks[pos_key] = turn_sparks.get(pos_key, 0.0) + strength
                 turn_sparks[neg_key] = turn_sparks.get(neg_key, 0.0) + strength
 
-        # 5. 全量 22 情绪 -> 中期心境层 2D 投影联动（彻底解决 20 种情绪无法影响 Mood 的盲区）
+        # 5. 全量 22 情绪 -> 中期心境层 2D 投影联动，并记录本轮即时火花快照（供记忆情感印记精准锚定）
+        self.last_turn_sparks = {k: round(min(1.0, v), 3) for k, v in turn_sparks.items() if v > 0.0}
         if turn_sparks:
             raw_dv = 0.0
             raw_da = 0.0
@@ -624,7 +629,12 @@ class OCCEmotionLayer:
                 raw_da += clamped_spark * a_dir
             delta_v = _clamp(0.18 * raw_dv, -0.45, 0.45)
             delta_a = _clamp(0.15 * raw_da, -0.40, 0.40)
+            self.last_turn_valence_delta = round(delta_v, 3)
+            self.last_turn_arousal_delta = round(delta_a, 3)
             mood_layer.apply_physiological_impact(delta_v=delta_v, delta_a=delta_a)
+        else:
+            self.last_turn_valence_delta = 0.0
+            self.last_turn_arousal_delta = 0.0
 
         # 6. 执行拮抗情绪侧向相互抑制（消除强相反情绪无衰减并存）
         self._apply_mutual_inhibition(uid, inh_cfg=inh_cfg)
