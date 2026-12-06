@@ -195,7 +195,7 @@ class LLMPromptRenderer:
                 consumed_emos.add(emo)
                 if emo in self.OPPONENT_EMOTION_MAP:
                     consumed_emos.add(self.OPPONENT_EMOTION_MAP[emo])
-            elif val >= 0.15:
+            elif val >= 0.08:
                 desc = subtle_descriptions.get(emo, f"Feeling a subtle hint of {emo}.")
                 results.append(f"[SUBTLE RIPPLE - {emo} ({val:.2f})]: {desc}")
                 consumed_emos.add(emo)

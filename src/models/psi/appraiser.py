@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Dict, Any, List, Optional, Tuple, Union
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
+from src.logger_singleton import logger
 
 try:
     from langchain_core.prompts import ChatPromptTemplate
@@ -39,13 +40,118 @@ def _model_from_dict(model_cls, data: Dict[str, Any]):
     return model_cls.model_validate(data) if hasattr(model_cls, "model_validate") else model_cls(**data)
 
 
+def _strip_reasoning_blocks(raw_text: str) -> str:
+    """剥离本地推理模型（如 Gemma-4 / DeepSeek / Qwen）输出的思维链标签块，避免内部花括号干扰 JSON 解析"""
+    if not raw_text:
+        return ""
+    cleaned = re.sub(r"<(?:thought|think|reasoning)>.*?</(?:thought|think|reasoning)>", "", raw_text, flags=re.DOTALL | re.IGNORECASE)
+    # 兼容 Gemma 系列常见标记 <|thought|>...<|end_of_thought|> 或未闭合前缀
+    cleaned = re.sub(r"<\|thought\|>.*?(?:<\|end_of_thought\|>|<\|/thought\|>)", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    return cleaned.strip()
+
+
 def _extract_json_dict(raw_text: str) -> Dict[str, Any]:
-    block = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw_text, re.DOTALL)
-    candidate = block.group(1) if block else None
-    if not candidate:
-        brace = re.search(r"(\{.*\})", raw_text, re.DOTALL)
-        candidate = brace.group(1) if brace else raw_text
-    return json.loads(candidate)
+    """
+    鲁棒 JSON 对象提取器：
+    1. 先剥离 <thought>/<think> 思维链块；
+    2. 优先匹配最后一个 ```json ... ``` 代码块（采用贪婪匹配内部嵌套字典）；
+    3. 使用 json.JSONDecoder.raw_decode 扫描全文所有合法顶层 dict，取最后一个完整 JSON 对象，
+       彻底免疫嵌套子对象截断与前置杂散花括号干扰。
+    """
+    cleaned = _strip_reasoning_blocks(raw_text)
+
+    # 1. 优先尝试提取最后一个 fenced code block
+    fenced_blocks = re.findall(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", cleaned, flags=re.IGNORECASE)
+    for candidate in reversed(fenced_blocks):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+
+    # 2. 使用标准 JSONDecoder 扫描所有合法顶层 JSON dict，取最后一个（结论 JSON 通常在末尾）
+    decoder = json.JSONDecoder()
+    found_dicts: List[Dict[str, Any]] = []
+    idx = 0
+    length = len(cleaned)
+    while idx < length:
+        brace_pos = cleaned.find("{", idx)
+        if brace_pos == -1:
+            break
+        try:
+            obj, end_pos = decoder.raw_decode(cleaned, brace_pos)
+            if isinstance(obj, dict):
+                found_dicts.append(obj)
+                idx = end_pos
+                continue
+        except json.JSONDecodeError:
+            pass
+        idx = brace_pos + 1
+
+    if found_dicts:
+        return found_dicts[-1]
+
+    raise ValueError(f"Unable to extract valid JSON object from LLM output (len={len(raw_text)})")
+
+
+def _coerce_appraisal_payload(raw_json: Dict[str, Any]) -> Dict[str, Any]:
+    """对 31B/中小参数模型常见的枚举越界、null 字段或扁平化嵌套字段执行防御性清洗，防止 ValidationError 误回退"""
+    data = dict(raw_json)
+
+    valid_intents = {
+        "sincere", "sarcasm_irony", "teasing_playful",
+        "perfunctory", "venting", "probing", "hostile",
+    }
+    if data.get("pragmatic_intent") not in valid_intents:
+        data["pragmatic_intent"] = "sincere"
+
+    valid_prospects = {"none", "expected", "confirmed", "disconfirmed"}
+    if data.get("prospect_status") not in valid_prospects:
+        data["prospect_status"] = "none"
+
+    if data.get("subtext_summary") is None:
+        data["subtext_summary"] = ""
+
+    # 防御 drive_impacts 为 null 或非 dict
+    di = data.get("drive_impacts")
+    if not isinstance(di, dict):
+        data["drive_impacts"] = {}
+    else:
+        clean_di = {}
+        for k in ("physiological_fatigue", "affiliation_loneliness", "epistemic_curiosity", "competence_control"):
+            try:
+                clean_di[k] = _clamp(float(di.get(k, 0.0) or 0.0), -0.5, 0.5)
+            except (TypeError, ValueError):
+                clean_di[k] = 0.0
+        data["drive_impacts"] = clean_di
+
+    # 防御 plan_impacts 为 null 或元素缺字段
+    pi = data.get("plan_impacts")
+    if not isinstance(pi, list):
+        data["plan_impacts"] = []
+    else:
+        clean_pi = []
+        for item in pi:
+            if isinstance(item, dict) and item.get("plan_id"):
+                clean_pi.append({
+                    "plan_id": str(item["plan_id"]),
+                    "progress_delta": _clamp(float(item.get("progress_delta", 0.0) or 0.0), -1.0, 1.0),
+                    "is_blocked": bool(item.get("is_blocked", False)),
+                })
+        data["plan_impacts"] = clean_pi
+
+    # 数值字段安全钳制
+    for num_key in (
+        "desirability", "blameworthiness", "future_desirability",
+        "self_blameworthiness", "other_desirability", "other_relationship", "appealingness",
+    ):
+        try:
+            data[num_key] = _clamp(float(data.get(num_key, 0.0) or 0.0), -1.0, 1.0)
+        except (TypeError, ValueError):
+            data[num_key] = 0.0
+
+    return data
 
 
 # ==============================================================================
@@ -1293,18 +1399,40 @@ class CognitiveAppraiser:
 
         # 通道 A：原生 OpenAI 兼容客户端（对齐项目主干 src/main.py 与 AvatarOrchestrator）
         if self.enable_llm and self.llm_client is not None:
+            raw_content = ""
             try:
+                json_template_guide = """
+
+# OUTPUT JSON TEMPLATE (严格按此嵌套结构与类型输出，禁止任何额外文字)
+{
+  "pragmatic_intent": "sincere" | "sarcasm_irony" | "teasing_playful" | "perfunctory" | "venting" | "probing" | "hostile",
+  "subtext_summary": "一句话点破对方话语潜台词",
+  "other_entity_name": null,
+  "matched_prospect_id": null,
+  "new_prospect_desc": null,
+  "desirability": 0.0,
+  "blameworthiness": 0.0,
+  "future_desirability": 0.0,
+  "prospect_status": "none" | "expected" | "confirmed" | "disconfirmed",
+  "self_blameworthiness": 0.0,
+  "other_desirability": 0.0,
+  "other_relationship": 0.0,
+  "appealingness": 0.0,
+  "drive_impacts": {
+    "physiological_fatigue": 0.0,
+    "affiliation_loneliness": 0.0,
+    "epistemic_curiosity": 0.0,
+    "competence_control": 0.0
+  },
+  "plan_impacts": [],
+  "emergent_subgoal": null
+}"""
                 sys_content = SYSTEM_APPRAISAL_PROMPT.format(
                     character_context=char_ctx,
                     motive_snapshot=json.dumps(motive_snap, ensure_ascii=False),
                     active_plans=json.dumps(active_plans_view, ensure_ascii=False),
                     tool_result=tool_result,
-                ) + (
-                    "\n\n输出 JSON 必须包含字段：pragmatic_intent, subtext_summary, other_entity_name, "
-                    "matched_prospect_id, new_prospect_desc, desirability, blameworthiness, "
-                    "future_desirability, prospect_status, self_blameworthiness, other_desirability, "
-                    "other_relationship, appealingness, drive_impacts, plan_impacts, emergent_subgoal。"
-                )
+                ) + json_template_guide
                 resp = self.llm_client.chat.completions.create(
                     model=self.model_name,
                     messages=[
@@ -1313,10 +1441,13 @@ class CognitiveAppraiser:
                     ],
                     temperature=temperature,
                 )
-                raw_json = _extract_json_dict(resp.choices[0].message.content.strip())
+                raw_content = (resp.choices[0].message.content or "").strip()
+                raw_json = _coerce_appraisal_payload(_extract_json_dict(raw_content))
                 return _model_from_dict(AutonomousAppraisalSchema, raw_json)
             except Exception as e:
-                print(f"⚠️ OpenAI 客户端认知评估回退至本地内生规则引擎: {e}")
+                logger.warning(
+                    f"⚠️ OpenAI 客户端认知评估回退至本地内生规则引擎: {e} | Raw preview: {raw_content[:300]!r}"
+                )
 
         # 通道 B：LangChain 结构化输出链路
         if self.enable_llm and self.structured_llm is not None and self.prompt is not None:
@@ -1330,7 +1461,7 @@ class CognitiveAppraiser:
                     "user_input": user_payload,
                 })
             except Exception as e:
-                print(f"⚠️ LangChain 认知评估回退至本地内生规则引擎: {e}")
+                logger.warning(f"⚠️ LangChain 认知评估回退至本地内生规则引擎: {e}")
 
         # 通道 C：零外部依赖确定性内生规则评估器（保障离线测试与异常极端容错）
         return self._heuristic_appraise(user_input, active_plans_view, tool_result)

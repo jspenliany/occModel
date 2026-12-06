@@ -585,26 +585,28 @@ class OCCEmotionLayer:
             _spark("Reproach", abs(blameworthiness) * neg_mult)
 
         if self_blameworthiness > 0:
-            _spark("Pride", self_blameworthiness * trait_C * pos_mult)
+            _spark("Pride", self_blameworthiness * (0.55 + 0.55 * trait_C) * pos_mult)
         elif self_blameworthiness < 0:
-            _spark("Shame", abs(self_blameworthiness) * trait_N * neg_mult)
+            # 修复低 N (-A 自信型) 人格乘零哑火：保留基础羞愧感知基座 0.50
+            _spark("Shame", abs(self_blameworthiness) * (0.50 + 0.60 * trait_N) * neg_mult)
 
-        # 3. 对象属性类 -> [靶向池]
+        # 3. 对象属性类 -> [靶向池]（修复低 O / 低 N 人格对喜好与厌恶乘零哑火的问题）
         if appealingness > 0:
-            _spark("Liking", appealingness * trait_O * pos_mult)
+            _spark("Liking", appealingness * (0.55 + 0.55 * trait_O) * pos_mult)
         elif appealingness < 0:
-            _spark("Disliking", abs(appealingness) * trait_N * neg_mult)
+            # 自信型人格 (N≈0.07) 面对讨厌或越界事物同样具备明确的厌恶感，保留 0.65 基础敏感度基座
+            _spark("Disliking", abs(appealingness) * (0.65 + 0.50 * trait_N) * neg_mult)
 
         # 4. 复合类：Gratitude/Anger -> [靶向池]，Gratification/Remorse -> [全局池]
         if desirability > 0 and blameworthiness > 0:
-            _spark("Gratitude", ((desirability + blameworthiness) / 2.0) * trait_A * pos_mult)
+            _spark("Gratitude", ((desirability + blameworthiness) / 2.0) * (0.45 + 0.65 * trait_A) * pos_mult)
         if desirability < 0 and blameworthiness < 0:
             anger_spark = ((abs(desirability) + abs(blameworthiness)) / 2.0) * (1.5 - trait_A) * neg_mult
             _spark("Anger", anger_spark)
         if desirability > 0 and self_blameworthiness > 0:
             _spark("Gratification", ((desirability + self_blameworthiness) / 2.0) * pos_mult)
         if desirability < 0 and self_blameworthiness < 0:
-            _spark("Remorse", ((abs(desirability) + abs(self_blameworthiness)) / 2.0) * trait_N * neg_mult)
+            _spark("Remorse", ((abs(desirability) + abs(self_blameworthiness)) / 2.0) * (0.50 + 0.60 * trait_N) * neg_mult)
 
         # 4.5 处理由矛盾共存特质触发的双向微脉冲（保留“口嫌体正直”张力）
         for pulse in raw_appraisal.get("_ambivalent_pulses") or ():
