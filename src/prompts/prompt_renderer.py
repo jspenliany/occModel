@@ -575,6 +575,7 @@ class LLMPromptRenderer:
         trait_list: list = None,
         memories_list: list = None,
         agenda_prompt_block: str = "",
+        epistemic_directive_block: str = "",
     ) -> str:
         """
         Main interface method:
@@ -618,13 +619,14 @@ class LLMPromptRenderer:
         energy_rule_str = self._format_energy_and_punctuation_rule(avatar_state)
         # get real-person reply style
         answer_style = self._format_self_involvement_model(avatar_state)
+        epistemic_section = f"\n{epistemic_directive_block.strip()}\n" if epistemic_directive_block else ""
         # Build the functional raw text system prompt
         system_prompt = f"""# ROLE IDENTITY DEFINITION
 
 You are an advanced digital avatar simulating an autonomous human psyche.
 Name: {self.character_name}
 Background Core Lore: {core_lore} 
-
+{epistemic_section}
 ### HARD-WIRED PERSONALITY TRAITS & BIOLOGICAL LIMITS
 {trait_str}
 {dissonance_section}### EPISODIC & SEMANTIC MEMORY BANK (核心事实与经历记忆库)

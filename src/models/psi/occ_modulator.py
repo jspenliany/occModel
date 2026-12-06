@@ -1,6 +1,7 @@
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from src.models.memory.memory_node import CoreMemoryNode
+from src.models.psi.epistemic_boundary import EpistemicBoundaryReport
 from src.models.psi.trait import build_default_occ_sensitivity
 
 
@@ -25,6 +26,8 @@ class DynamicOCCModulator:
         raw_appraisal: Dict[str, Any],
         hit_traits: Sequence[Dict[str, Any]] = (),
         hit_memories: Sequence[Dict[str, Any]] = (),
+        epistemic_report: Optional[EpistemicBoundaryReport] = None,
+        relationship_intimacy: float = 0.0,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """
         对原始 OCC 评估字典施加特质偏置与记忆唤起调制。
@@ -157,6 +160,37 @@ class DynamicOCCModulator:
             mem_fut_delta = -0.25 * max_trauma_sim
             fut_des += mem_fut_delta
 
+        # ======================================================================
+        # Level 2.5：认知知识边界与亲密跨界崇拜 OCC 联动 (Epistemic Boundary Modulation)
+        # ======================================================================
+        epistemic_trace: Dict[str, Any] = {"status": "general_common"}
+        if epistemic_report is not None:
+            epistemic_trace = {
+                "status": epistemic_report.status,
+                "familiar_domains": epistemic_report.familiar_hit_domains,
+                "unfamiliar_domains": epistemic_report.unfamiliar_hit_domains,
+                "foreign_terms": epistemic_report.detected_foreign_terms,
+            }
+            if epistemic_report.status == "in_domain":
+                # 落入本行专业/核心爱好：轻微提升话题兴趣吸引力 (appealingness)
+                if des >= -0.1:
+                    appealing += 0.12
+                    epistemic_trace["app_delta"] = 0.12
+            elif epistemic_report.status == "out_of_domain":
+                # 落入跨界陌生领域：
+                if relationship_intimacy >= 0.50 and blame >= -0.05 and des >= -0.05:
+                    # 亲友/伴侣聊到自己不懂的专业领域（尤其在分享成果时）-> 激发 Admiration(blameworthiness+) 与温暖支持(desirability+)
+                    adm_boost = 0.32 if epistemic_report.is_sharing_achievement else 0.18
+                    des_boost = 0.18 if epistemic_report.is_sharing_achievement else 0.08
+                    blame += adm_boost
+                    des += des_boost
+                    epistemic_trace["admiration_blame_boost"] = adm_boost
+                    epistemic_trace["warmth_des_boost"] = des_boost
+                elif relationship_intimacy < 0.30 and abs(des) < 0.30:
+                    # 陌生人聊听不懂的跨行黑话 -> 轻微降低涉入兴趣，保持含蓄礼貌距离
+                    appealing -= 0.06
+                    epistemic_trace["stranger_detachment_app_delta"] = -0.06
+
         modulated["desirability"] = round(_clamp(des, -1.0, 1.0), 3)
         modulated["blameworthiness"] = round(_clamp(blame, -1.0, 1.0), 3)
         modulated["future_desirability"] = round(_clamp(fut_des, -1.0, 1.0), 3)
@@ -169,6 +203,7 @@ class DynamicOCCModulator:
             "applied_memories": applied_memories,
             "memory_des_delta": round(mem_des_delta, 3),
             "memory_fut_delta": round(mem_fut_delta, 3),
+            "epistemic_boundary": epistemic_trace,
             "ambivalent_pulses": ambivalent_pulses,
         }
         return modulated, trace

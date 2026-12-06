@@ -15,6 +15,7 @@ from src.message.message_hist import AvatarChatHistory
 from src.models.memory.memory_node import CoreMemoryNode
 from src.models.memory.retriever import MemoryRetriever
 from src.models.psi.appraiser import CognitiveAppraiser
+from src.models.psi.epistemic_boundary import EpistemicDomainEvaluator
 from src.models.psi.occ_modulator import DynamicOCCModulator
 from src.utils.util_json import get_now_time_iso
 import copy
@@ -153,12 +154,28 @@ class PsiAvatar:
         self.last_retrieved_traits = [item["trait"] for item in hit_traits]
         self.last_retrieved_memories = [item["memory"] for item in hit_memories]
 
-        # 2. 统一单点认知评估（含 Level 3 PSI 内生动机调制）
+        # 2. 判定当前话题相对角色【职业+爱好+亲历记忆】的知识圈边界 (in_domain / out_of_domain / general_common)
+        epistemic_report = EpistemicDomainEvaluator.evaluate(
+            user_input=user_input,
+            profession=self.profession,
+            traits=self.trait_list,
+            memories=self.core_memories,
+        )
+        rel_intimacy = float(
+            self.engine.p_layer.config.social_graph.get_relation(speaker_id, auto_create=False).effective_intimacy
+        )
+
+        # 3. 统一单点认知评估（含 Level 3 PSI 内生动机调制）
         character_context = self._build_appraisal_character_context(
             speaker_id=speaker_id,
             hit_traits=hit_traits,
             hit_memories=hit_memories,
         )
+        if epistemic_report.status == "out_of_domain":
+            character_context += (
+                f"\n- 认知知识边界提示: 当前话题涉及 {epistemic_report.unfamiliar_hit_domains}，"
+                f"属于该 {self.profession} 角色的专业盲区（不懂行话 {epistemic_report.detected_foreign_terms}）。"
+            )
         raw_occ_appraisal = self.appraiser.appraise(
             user_input=user_input,
             user_plans=user_plans,
@@ -170,11 +187,13 @@ class PsiAvatar:
             temperature=temperature,
         )
 
-        # 3. 动态 OCC 调制管线（Level 1 特质敏感度 + Level 2 情感记忆唤起）
+        # 4. 动态 OCC 调制管线（Level 1 特质敏感度 + Level 2 情感记忆唤起 + Level 2.5 跨界知识边界/亲密崇拜联动）
         modulated_occ, mod_trace = self.occ_modulator.modulate(
             raw_appraisal=raw_occ_appraisal,
             hit_traits=hit_traits,
             hit_memories=hit_memories,
+            epistemic_report=epistemic_report,
+            relationship_intimacy=rel_intimacy,
         )
         self.last_modulation_trace = mod_trace
         modulated_occ["_modulation_trace"] = mod_trace
@@ -314,11 +333,24 @@ class PsiAvatar:
         self.last_retrieved_traits = active_traits
         self.last_retrieved_memories = active_memories
 
+        epistemic_report = EpistemicDomainEvaluator.evaluate(
+            user_input=user_input,
+            profession=self.profession,
+            traits=self.trait_list,
+            memories=self.core_memories,
+        )
+        epistemic_directive = EpistemicDomainEvaluator.render_prompt_directive(
+            report=epistemic_report,
+            profession=self.profession,
+            avatar_state=current_state,
+        )
+
         system_prompt = self.renderer.render_system_prompt(
             current_state,
             active_traits,
             active_memories,
             agenda_prompt_block=agenda_block,
+            epistemic_directive_block=epistemic_directive,
         )
         logger.debug(f"get_response_payload system_prompt: {system_prompt}")
         logger.debug(f"[{self.character_name} ({self.engine.p_layer.mbti})] Before: {current_state}")

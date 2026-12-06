@@ -57,17 +57,25 @@ SEMANTIC_CONCEPT_CLUSTERS: Dict[str, Tuple[str, ...]] = {
         "iphone", "ios", "apple", "huawei", "harmony", "android", "tech", "technology", "科技",
     ),
     "coding_software": (
-        "代码", "编程", "开发", "框架", "系统", "模块", "接口", "数据库", "上线", "部署", "测试", "单测",
-        "报错", "死锁", "重构", "架构", "算法", "工程", "spring", "jdk", "java", "python", "bug",
-        "review", "coding", "software", "engineering",
+        "代码", "编程", "开发", "框架", "借阅模块", "解约模块", "模块开发", "接口", "数据库", "上线", "部署",
+        "单测", "单元测试", "报错", "死锁", "重构", "架构", "算法", "编译", "微服务", "后端", "前端",
+        "spring", "springboot", "jdk", "java", "python", "bug", "review", "coding", "software", "engineer",
     ),
     "aerospace_scifi": (
         "火箭", "星舰", "星链", "卫星", "太空", "航天", "发射", "回收", "轨道", "火星", "宇宙", "科幻",
-        "三体", "飞船", "天文", "星星", "夜空", "rocket", "starship", "starlink", "space", "mars", "sci_fi", "scifi",
+        "三体", "飞船", "天文", "凯斯勒", "rocket", "starship", "starlink", "space", "mars", "sci_fi", "scifi",
     ),
     "medical_pharma": (
-        "医院", "科室", "医生", "护士", "药", "药房", "药师", "药剂", "处方", "临床", "病人", "患者",
-        "体检", "资格考试", "医疗", "健康", "生病", "感冒", "发烧", "medical", "pharmacist", "hospital", "nurse",
+        "医院", "科室", "医生", "护士", "药", "药房", "药师", "药剂", "处方", "配伍", "临床", "病人", "患者",
+        "医保", "集采", "头孢", "医疗", "medical", "pharmacist", "pharmacy", "hospital", "nurse", "doctor",
+    ),
+    "music_stage": (
+        "唱歌", "歌手", "音乐", "编曲", "混音", "录音棚", "演唱会", "舞台", "声乐", "高音", "旋律", "专辑",
+        "singer", "music", "vocal", "concert", "melody", "stage",
+    ),
+    "finance_legal": (
+        "合同", "法条", "诉讼", "仲裁", "期权", "量化", "财报", "审计", "风控", "做空", "杠杆",
+        "lawyer", "legal", "trader", "finance", "audit",
     ),
     "workplace_hierarchy": (
         "老板", "领导", "上级", "下属", "同事", "职场", "公司", "加班", "开会", "汇报", "绩效", "考核",
