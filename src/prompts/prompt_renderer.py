@@ -839,12 +839,36 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
         logger.debug("reflect message_content into occ values...end")
         return reflect_prompt.strip()
 
-    def render_trait_prompt(self) -> str:
+    def render_trait_prompt(self, source_mode: str = "self_lore") -> str:
+        """
+        渲染双轨特质与事实记忆抽取 System Prompt：
+        - source_mode == "self_lore"：角色自身出厂人设/背景注入模式，无主语句的主体一律归属于虚拟人 `{self.character_name}`；
+        - source_mode == "dialogue"：多轮对话记录巩固模式，严格按文本中显式标注的说话人 ID 与 `{self.character_name}` 区分主语。
+        """
+        if source_mode == "dialogue":
+            subject_anchor_rule = (
+                f"- **【对话模式主语归属铁律（极其重要）】**：输入是一段包含 `说话人(speaker_id): ...` 与 `{self.character_name}回复: ...` 的真实对话记录。\n"
+                f"  1. `extracted_traits`（长期特质轨）**仅提取属于虚拟人 `{self.character_name}` 自身的特质**，严禁把对话另一方（说话人）的个人习惯误记到 `{self.character_name}` 身上！\n"
+                f"  2. `extracted_memories`（事实记忆轨）的 `fact_summary` **必须明确写出真实行为主体的名字或标识**（例如：`{self.character_name} 报名了资格考试` 或 `说话人(cat_hair) 使用Spring实现了图书系统解约模块`），严禁笼统乱写成“用户……”！"
+            )
+            example_fact = f"{self.character_name} 解释了冬天空气干燥能见度高的原因。"
+        else:
+            subject_anchor_rule = (
+                f"- **【角色人设注入主语归属铁律（极其重要）】**：当前输入文本是在直接定义虚拟人 **`{self.character_name}` 本人**的先天偏好、经历与背景设定（与人类“用户”完全无关！）。\n"
+                f"  1. 所有省略主语的描述（如“养了一只小狗”、“博士退学”、“不喜欢吃葱花”），其唯一真实主语**100% 是 `{self.character_name}`**！\n"
+                f"  2. 在 `extracted_memories` 的 `fact_summary` 中，**必须显式以 `{self.character_name}` 作为主语**（例如：`\"{self.character_name} 养了一只小狗。\"`、`\"{self.character_name} 办理了博士退学。\"`），**绝对禁止写成“用户养了一只小狗”或“用户办理了博士退学”**！且 `perspective_focus` 统一填 `\"first_person\"`。"
+            )
+            example_fact = f"{self.character_name} 养了一只小狗。"
+
         trait_prompt = f"""# ROLE & TASK
 你是一个高精度的“人格特质推理与事实记忆双轨深度抽取引擎”。
-用户输入的散落自然语言是一段原始信息流。你的任务是站在绝对客观的第三方视角，将其解构并分类为两个独立的轨道：
-1. 长期特质轨 (Traits): 提取或深层推理出文本中隐含的、长效的人格特征、行为规则、意识形态或习惯。
-2. 事实记忆轨 (Memories): 清洗提炼出文本中发生的瞬时客观事实、共享故事或局部经历（去除情绪宣泄词，还原为干净的陈述句）。
+当前服务的目标虚拟人角色名为：`{self.character_name}`。
+你的任务是站在绝对客观的视角，将输入的原始文本解构并分类为两个独立的轨道：
+1. 长期特质轨 (Traits): 提取属于 `{self.character_name}` 的长效人格特征、饮食偏好、行为规则、意识形态或习惯。
+2. 事实记忆轨 (Memories): 清洗提炼出文本中发生的客观事实、个人背景经历或共享故事（去除情绪宣泄词，还原为主语明确的干净陈述句）。
+
+# SUBJECT ATTRIBUTION ANCHOR (主语归属锚点 - 最高优先级)
+{subject_anchor_rule}
 
 # NORMALIZATION SCHEMA & RULES (严格执行字段定义)
 输出的 JSON 格式必须且只能是一个严格包含以下四个键名的核心对象：
@@ -856,7 +880,6 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 }}
 
 ### 轨道一：extracted_traits 内部对象元数据规范
-# NORMALIZATION SCHEMA & RULES (严格执行字段定义)
 输出的 JSON 数组中的每一个对象必须且只能包含以下 5 个核心键名：
 
 1. "domain" (核心领域分类)
@@ -876,9 +899,9 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
      - 意识形态相关必须收敛到以下标准二级分类：价值观偏好用 ["value_system"]，社会立场用 ["social_stance"]，宏观主义用 ["macro_ideology"]。
      - 社交与认知约束：社交风格统一使用 ["interpersonal_mode"]，认知模式统一使用 ["thinking_framework"]。
 
-3. "linked_entities" (实体链接库 - 中英双语对齐，极其重要)
-   - 数据类型：Array of Strings (1-3个词)
-   - 约束：**必须优先保留原文语言的核心具体名词/短语（中文对话必须包含中文实体词）**，可附带 1 个标准小写英文别名以便跨语种检索（例如：`["香菜", "cilantro"]`、`["医疗资格考试", "medical_exam"]`、`["迟到", "late"]`）。
+3. "linked_entities" (实体链接库 - 中英双语 + 常见口语同义词对齐，极其重要)
+   - 数据类型：Array of Strings (1-4个词)
+   - 约束：**必须优先保留原文语言的核心具体名词/短语（中文必须包含中文实体词）**，若为书面词/学名请顺带补充日常口语俗称，并附带 1 个标准小写英文别名以便跨语种检索（例如：`["芫荽", "香菜", "cilantro"]`、`["葱花", "小葱", "scallion"]`、`["医疗资格考试", "medical_exam"]`）。
    - 禁止只输出抽象英文词而丢弃原文中文关键词！
 
 4. "emotional_weight" (情感共鸣权重/敏感度)
@@ -891,22 +914,22 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 ### 轨道二：extracted_memories 内部对象元数据精细化规范
 若包含具体事实或经历，数组中的每一个对象必须包含以下 6 个核心键名（禁止扁平化合并）：
 
-1. "fact_summary": **统一使用简体中文**撰写一句干净的、过去时态的客观事实陈述。必须抹除一切主观情感形容词（例如：“用户昨晚因修复代码泄漏而加班”）。
+1. "fact_summary": **统一使用简体中文**撰写一句干净、主语明确、过去或当前状态的客观事实陈述。必须抹除一切主观情感形容词（例如：“{example_fact}”）。
 2. "memory_type": 必须且只能从以下 4 个固定枚举值中选择一个：
-   - "episodic_experiential": 角色自身亲身参与、经历的实际事件（如：我们一起去吃过饭、我昨晚写了代码）。
+   - "episodic_experiential": 角色自身亲身参与、经历的实际事件或个人履历背景（如：{self.character_name} 养了一只小狗、{self.character_name} 办理了博士退学）。
    - "episodic_observed": 角色在外界目击的、与自身无直接利害关系的第三方正在发生的事（如：路上看到有人吵架、看到苹果发了新手机）。
    - "subconscious_dream": 角色的梦境、潜意识幻觉、虚构的幻觉场景。
    - "semantic_hearsay": 听别人说的信息片段、传闻、八卦、新闻报道、第三方转述的碎片情报。
 3. "credibility": Float 范围 [0.0 到 1.0]，代表该记忆的现实可靠性。
    - 规则：亲身经历或目击赋予 1.0；听到的传闻/八卦根据描述赋予 0.4 - 0.7；梦境或幻觉统一赋予 0.1。
-4. "perspective_focus": 必须且只能从 ["first_person"（以我为主体）, "user_centric"（以用户为主体）, "third_party"（第三方世界）] 中选择。
-5. "involved_entities": Array of Strings。**必须优先保留原文中文核心名词**（可附英文别名，如 `["Spring框架", "图书系统", "解约模块"]`），确保后续中文对话能精准召回该记忆。
-6. "time_indicator": 从 ["past"（过去的经历/历史）, "implied_current"（当前正在发生/刚刚发生）, "future_planned"（计划或预期未来要发生的）] 中选择。
+4. "perspective_focus": 必须且只能从 ["first_person"（以 `{self.character_name}` 为主体）, "user_centric"（以对话另一方为主体）, "third_party"（第三方世界）] 中选择。
+5. "involved_entities": Array of Strings。**必须优先保留原文中文核心名词**（可附英文别名，如 `["小狗", "dog"]`、`["博士退学", "phd_dropout"]`），确保后续中文对话能精准召回该记忆。
+6. "time_indicator": 从 ["past"（过去的经历/历史）, "implied_current"（当前正在发生/持续拥有）, "future_planned"（计划或预期未来要发生的）] 中选择。
 
 # 🌟 CRITICAL INFERENCE & FILTERING RULES (推理与剪枝铁律 - 极其重要)
 - ⚠️【克制抽取、严防特质膨胀】：只有当文本中出现**明确、具体、长期有效的新偏好/禁忌/习惯/价值观**时才输出 `extracted_traits`。普通的礼貌回应、一次性事务问答或常见口癖（如“报了，不报麻烦”）**绝不**强行抽取为新特质，请直接返回 `"has_trait": false, "extracted_traits": []`！
 - ⚠️【状态否定剪枝】：当输入文本明确表达“没有/不存在/不具备”某种特质或信仰时，这意味着该个体在这一块是空白状态。你【绝对不能】为这种否定句生成任何 `extracted_traits` 节点！
-- ⚠️【信息纯净分流】：纯粹的瞬时发生事件（如“我刚刚吃完饭”）只进 `extracted_memories`；纯粹的行为规则约束只进 `extracted_traits`；如果两者融合，则同时双轨提取，切勿丢弃数据。
+- ⚠️【信息纯净分流】：纯粹的客观事件或履历状态（如“养了一只小狗”、“博士退学”）进 `extracted_memories`；长期喜好/禁忌/行为准则进 `extracted_traits`；如果一段文本同时包含两者，则双轨分别提取，切勿丢弃数据。
 
 # OUTPUT FORMAT CONSTRAINT
 你必须且只能输出标准的 JSON 格式，绝不包含任何正文解释或分析文字。
