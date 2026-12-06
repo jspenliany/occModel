@@ -1,5 +1,6 @@
-import os,json
+import os,json,threading
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from src.models.psi.trait import TraitNormalizer
 from src.pattern.psi_avatar import PsiAvatar
 from src.prompts.display_rules import DisplayRuleCalculator
@@ -72,14 +73,17 @@ class AvatarOrchestrator:
         storage_dir="data/psyche_storage",
         enable_async_consolidation: bool = True,
         debounce_window_seconds: float = 3.0,
+        serialize_llm_calls: bool = True,
     ):
         self.llm_client = llm_client
         self.model_name = model_name
         self.avatars = {}
         self.trait_normalizer = TraitNormalizer(llm_client, model_name=model_name)
         self.enable_async_consolidation = enable_async_consolidation
+        self.serialize_llm_calls = serialize_llm_calls
+        self._llm_lock = threading.Lock()
         self.debouncer = MessageDebouncer(window_seconds=debounce_window_seconds)
-        self._consolidation_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="psi-consolidate")
+        self._consolidation_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="psi-consolidate")
         self._pending_futures: list[Future] = []
         # 获取当前 avatar_orchestrator.py 所在的绝对目录 (即 src/pattern/)
         current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -155,32 +159,39 @@ class AvatarOrchestrator:
         system_tempe: float = 0.75,
         user_plans: list | None = None,
     ) -> str:
+        clean_msg = (user_message or "").strip()
+        if not clean_msg:
+            logger.info(f"Empty user_message ignored for avatar [{key}].")
+            return ""
+
         avatar = self.avatars[key]
+        lock_ctx = self._llm_lock if self.serialize_llm_calls else nullcontext()
 
-        # 1. 统一单点认知评估 + 状态内化 + 物理时钟推进（消灭双脑撕裂与硬编码 user_plans）
-        avatar.appraise_and_update(
-            user_input=user_message,
-            context=context,
-            speaker_id=speaker_id,
-            user_plans=user_plans,
-            temperature=reflect_tempe,
-        )
+        with lock_ctx:
+            # 1. 统一单点认知评估 + 状态内化 + 物理时钟推进（消灭双脑撕裂与硬编码 user_plans）
+            avatar.appraise_and_update(
+                user_input=clean_msg,
+                context=context,
+                speaker_id=speaker_id,
+                user_plans=user_plans,
+                temperature=reflect_tempe,
+            )
 
-        # 2. 基于最新物理衰减与刺激结算后的心理状态，生成文本回复（自动使用标准多轮 messages + Top-K 相关特质/记忆）
-        chat_payload = avatar.get_common_chat_payload(context, user_message, speaker_id=speaker_id)
-        chat_response = self.llm_client.chat.completions.create(
-            model=self.model_name, messages=chat_payload, temperature=system_tempe
-        )
+            # 2. 基于最新物理衰减与刺激结算后的心理状态，生成文本回复（自动使用标准多轮 messages + Top-K 相关特质/记忆）
+            chat_payload = avatar.get_common_chat_payload(context, clean_msg, speaker_id=speaker_id)
+            chat_response = self.llm_client.chat.completions.create(
+                model=self.model_name, messages=chat_payload, temperature=system_tempe
+            )
         reply_text = chat_response.choices[0].message.content.strip()
-        avatar.record_chat_turn(user_message, reply_text, speaker_id=speaker_id)
+        avatar.record_chat_turn(clean_msg, reply_text, speaker_id=speaker_id)
 
-        # 3. 异步双轨特质与情感记忆巩固（不阻塞主对话延迟）
+        # 3. 异步双轨特质与情感记忆巩固（不阻塞主对话延迟；本地 llama.cpp 场景下复用锁避免并发抢槽）
         if (
             self.enable_async_consolidation
             and self.llm_client is not None
-            and avatar.should_consolidate_turn(user_message, speaker_id=speaker_id)
+            and avatar.should_consolidate_turn(clean_msg, speaker_id=speaker_id)
         ):
-            self._submit_async_consolidation(avatar, user_message, reply_text, speaker_id)
+            self._submit_async_consolidation(avatar, clean_msg, reply_text, speaker_id)
 
         return reply_text
 
@@ -272,11 +283,13 @@ class AvatarOrchestrator:
 
         def _worker():
             try:
-                return avatar.consolidate_turn(
-                    user_input=user_message,
-                    assistant_reply=reply_text,
-                    speaker_id=speaker_id,
-                )
+                lock_ctx = self._llm_lock if self.serialize_llm_calls else nullcontext()
+                with lock_ctx:
+                    return avatar.consolidate_turn(
+                        user_input=user_message,
+                        assistant_reply=reply_text,
+                        speaker_id=speaker_id,
+                    )
             except Exception as exc:
                 logger.error(f"Async consolidation failed for {avatar.character_name}: {exc}")
                 return "error"
