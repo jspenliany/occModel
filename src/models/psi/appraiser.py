@@ -246,8 +246,8 @@ class PSIMotiveTank:
                 set_point=0.25,
                 critical_threshold=0.65,
                 weight=1.0,
-                idle_drift_per_hour=-0.16,      # 静默无打扰时自然休息恢复精力
-                interaction_load_per_turn=0.04, # 持续对话消耗认知精力
+                idle_drift_per_hour=-0.22,       # 静默无打扰时自然休息恢复精力
+                interaction_load_per_turn=0.02,  # 持续对话温和消耗认知精力（防止 10 轮直接顶死 1.0）
             ),
             "affiliation_loneliness": PSIDriveSlot(
                 name="affiliation_loneliness",
@@ -256,8 +256,8 @@ class PSIMotiveTank:
                 set_point=0.25,
                 critical_threshold=0.60,
                 weight=1.0,
-                idle_drift_per_hour=0.08,       # 无人交互时随时间累积孤独感
-                interaction_load_per_turn=-0.03 # 产生互动本身可轻微缓解孤独
+                idle_drift_per_hour=0.08,        # 无人交互时随时间累积孤独感
+                interaction_load_per_turn=-0.015 # 产生互动本身可轻微缓解孤独（避免瞬间归零）
             ),
             "epistemic_curiosity": PSIDriveSlot(
                 name="epistemic_curiosity",
@@ -292,9 +292,9 @@ class PSIMotiveTank:
         A = self.ocean["A"]
         N = self.ocean["N"]
 
-        # 内向者 (低E) 与高神经质 (高N) 在社交交互中更容易产生认知电量的疲劳耗竭
+        # 内向者 (低E) 与高神经质 (高N) 在社交交互中更容易产生认知电量的疲劳耗竭（温和系数防止短会话顶死 1.0）
         self.slots["physiological_fatigue"].interaction_load_per_turn = round(
-            0.025 + 0.045 * (1.0 - E) + 0.02 * N, 4
+            0.012 + 0.022 * (1.0 - E) + 0.010 * N, 4
         )
         self.slots["physiological_fatigue"].weight = round(0.85 + 0.35 * (1.0 - E) + 0.2 * N, 3)
 
@@ -345,8 +345,11 @@ class PSIMotiveTank:
         if is_interaction:
             for name, slot in self.slots.items():
                 load = slot.interaction_load_per_turn
-                if name == "physiological_fatigue" and is_late_night:
-                    load *= 1.75  # 深夜熬夜聊天加剧生理疲劳
+                if name == "physiological_fatigue":
+                    if is_late_night:
+                        load *= 1.50  # 深夜熬夜聊天加剧生理疲劳
+                    # 高水位边际递减缓冲：防止连续长对话把疲劳硬顶死在 1.0
+                    load *= max(0.25, 1.0 - 0.65 * slot.tension)
                 slot.shift(load)
         elif is_late_night and hours > 0.5:
             # 深夜静默超过半小时视为进入睡眠深度恢复，加速消除生理疲劳
@@ -1532,6 +1535,24 @@ class CognitiveAppraiser:
         else:
             lines.append("- Active Autonomous Goal: Homeostatic equilibrium (No urgent unfulfilled agenda)")
         return "\n".join(lines)
+
+    def mark_dominant_plan_expressed(self, progress_step: float = 0.50) -> Optional[PlanNode]:
+        """
+        当内生主导目标（尤其是争取离线休整/收敛讨论节奏）已在回复中表达后，
+        自动推进该计划进度并适度泄放关联动机张力，防止角色在后续每一轮都机械复读“我要去睡觉了”。
+        """
+        dom_id = self.plan_tree.dominant_plan_id
+        if not dom_id or dom_id not in self.plan_tree.nodes:
+            return None
+        node = self.plan_tree.nodes[dom_id]
+        if node.source != "endogenous":
+            return None
+        return self.plan_tree.apply_plan_impact(
+            plan_id=dom_id,
+            progress_delta=progress_step,
+            is_blocked=False,
+            motive_tank=self.motive_tank,
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return {

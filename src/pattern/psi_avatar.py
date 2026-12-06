@@ -253,7 +253,7 @@ class PsiAvatar:
 
         # 若本轮存在活跃的内生主导意图（如争取离线休整），表达后推进 50% 进度并适度泄放张力，满 2 轮自动达成闭环不再复读
         if hasattr(self, "appraiser") and self.appraiser is not None:
-            self.appraiser.mark_dominant_plan_expressed(progress_step=0.50)
+            self.appraiser.mark_dominant_plan_expressed(progress_step=0.49)
 
     def get_common_chat_payload(
         self,
