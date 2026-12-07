@@ -161,25 +161,43 @@ class DynamicOCCModulator:
             fut_des += mem_fut_delta
 
         # ======================================================================
-        # Level 2.5：认知知识边界与亲密跨界崇拜 OCC 联动 (Epistemic Boundary Modulation)
+        # Level 2.5：L0~L3 个人认知本体边界与亲密跨界崇拜 OCC 联动
         # ======================================================================
-        epistemic_trace: Dict[str, Any] = {"status": "general_common"}
+        epistemic_trace: Dict[str, Any] = {"status": "general_common", "mastery_level": -1}
         if epistemic_report is not None:
             epistemic_trace = {
                 "status": epistemic_report.status,
+                "mastery_level": epistemic_report.mastery_level,
+                "matched_node": epistemic_report.matched_node_title,
                 "familiar_domains": epistemic_report.familiar_hit_domains,
                 "unfamiliar_domains": epistemic_report.unfamiliar_hit_domains,
                 "foreign_terms": epistemic_report.detected_foreign_terms,
+                "recalled_anecdote": bool(epistemic_report.recalled_anecdote),
             }
-            if epistemic_report.status == "in_domain":
-                # 落入本行专业/核心爱好：轻微提升话题兴趣吸引力 (appealingness)
+            lvl = epistemic_report.mastery_level
+            if lvl == 3:
+                # L3 核心看家专长：显著提升话题契合与专业自信吸引力
                 if des >= -0.1:
-                    appealing += 0.12
-                    epistemic_trace["app_delta"] = 0.12
-            elif epistemic_report.status == "out_of_domain":
-                # 落入跨界陌生领域：
+                    appealing += 0.16
+                    epistemic_trace["app_delta"] = 0.16
+            elif lvl == 2:
+                # L2 同域相邻常识：温和提升涉入兴趣
+                if des >= -0.1:
+                    appealing += 0.08
+                    epistemic_trace["app_delta"] = 0.08
+            elif lvl == 1:
+                # L1 伴侣耳濡目染概念：既有熟悉亲切感 (appealing+)，又对伴侣的推进感到佩服与欣慰
+                appealing += 0.08
                 if relationship_intimacy >= 0.50 and blame >= -0.05 and des >= -0.05:
-                    # 亲友/伴侣聊到自己不懂的专业领域（尤其在分享成果时）-> 激发 Admiration(blameworthiness+) 与温暖支持(desirability+)
+                    adm_boost = 0.26 if epistemic_report.is_sharing_achievement else 0.14
+                    des_boost = 0.16 if epistemic_report.is_sharing_achievement else 0.10
+                    blame += adm_boost
+                    des += des_boost
+                    epistemic_trace["admiration_blame_boost"] = adm_boost
+                    epistemic_trace["warmth_des_boost"] = des_boost
+            elif lvl == 0:
+                # L0 盲区（含跨行 out_of_domain 与同行不同岗 peer_blind_spot）：
+                if relationship_intimacy >= 0.50 and blame >= -0.05 and des >= -0.05:
                     adm_boost = 0.32 if epistemic_report.is_sharing_achievement else 0.18
                     des_boost = 0.18 if epistemic_report.is_sharing_achievement else 0.08
                     blame += adm_boost
@@ -187,7 +205,6 @@ class DynamicOCCModulator:
                     epistemic_trace["admiration_blame_boost"] = adm_boost
                     epistemic_trace["warmth_des_boost"] = des_boost
                 elif relationship_intimacy < 0.30 and abs(des) < 0.30:
-                    # 陌生人聊听不懂的跨行黑话 -> 轻微降低涉入兴趣，保持含蓄礼貌距离
                     appealing -= 0.06
                     epistemic_trace["stranger_detachment_app_delta"] = -0.06
 

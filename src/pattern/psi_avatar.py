@@ -15,7 +15,7 @@ from src.message.message_hist import AvatarChatHistory
 from src.models.memory.memory_node import CoreMemoryNode
 from src.models.memory.retriever import MemoryRetriever
 from src.models.psi.appraiser import CognitiveAppraiser
-from src.models.psi.epistemic_boundary import EpistemicDomainEvaluator
+from src.models.psi.epistemic_boundary import EpistemicDomainEvaluator, PersonalEpistemicGraph
 from src.models.psi.occ_modulator import DynamicOCCModulator
 from src.utils.util_json import get_now_time_iso
 import copy
@@ -54,9 +54,10 @@ class PsiAvatar:
             llm_client=llm_client,
             enable_llm=(llm_client is not None),
         )
-        # Phase 2: 心境一致性检索器 + 动态 OCC 参数调制器
+        # Phase 2/3: 心境一致性检索器 + 动态 OCC 参数调制器 + L0~L3 个人认知本体树(含耳濡目染与轶事卡片)
         self.retriever = MemoryRetriever()
         self.occ_modulator = DynamicOCCModulator()
+        self.epistemic_graph = PersonalEpistemicGraph(profession=profession)
         self.last_retrieved_traits: list[dict] = []
         self.last_retrieved_memories: list[CoreMemoryNode] = []
         self.last_modulation_trace: dict = {}
@@ -154,12 +155,13 @@ class PsiAvatar:
         self.last_retrieved_traits = [item["trait"] for item in hit_traits]
         self.last_retrieved_memories = [item["memory"] for item in hit_memories]
 
-        # 2. 判定当前话题相对角色【职业+爱好+亲历记忆】的知识圈边界 (in_domain / out_of_domain / general_common)
+        # 2. 判定当前话题相对角色【L0~L3 个人认知本体树】的知识圈边界
         epistemic_report = EpistemicDomainEvaluator.evaluate(
             user_input=user_input,
             profession=self.profession,
             traits=self.trait_list,
             memories=self.core_memories,
+            epistemic_graph=self.epistemic_graph,
         )
         rel_intimacy = float(
             self.engine.p_layer.config.social_graph.get_relation(speaker_id, auto_create=False).effective_intimacy
@@ -171,10 +173,14 @@ class PsiAvatar:
             hit_traits=hit_traits,
             hit_memories=hit_memories,
         )
-        if epistemic_report.status == "out_of_domain":
+        if epistemic_report.mastery_level == 0:
             character_context += (
                 f"\n- 认知知识边界提示: 当前话题涉及 {epistemic_report.unfamiliar_hit_domains}，"
                 f"属于该 {self.profession} 角色的专业盲区（不懂行话 {epistemic_report.detected_foreign_terms}）。"
+            )
+        elif epistemic_report.mastery_level == 1:
+            character_context += (
+                f"\n- 认知知识边界提示: 角色作为 {self.profession} 此前听亲友提过 `{epistemic_report.detected_foreign_terms}` 的名字(L1耳濡目染)，但仍不懂底层专业细节。"
             )
         raw_occ_appraisal = self.appraiser.appraise(
             user_input=user_input,
@@ -287,6 +293,20 @@ class PsiAvatar:
         if hasattr(self, "appraiser") and self.appraiser is not None:
             self.appraiser.mark_dominant_plan_expressed(progress_step=0.50)
 
+        # 【伴侣/亲友耳濡目染晋升 (Partner Osmosis)】：本轮回复生成后记录跨界词汇曝光，累计满阈值自动晋升为 L1 节点供后续轮次识别
+        rel_intimacy = float(
+            self.engine.p_layer.config.social_graph.get_relation(speaker_id, auto_create=False).effective_intimacy
+        )
+        promoted_nodes = self.epistemic_graph.record_partner_exposure(
+            user_input=user_input,
+            speaker_id=speaker_id,
+            intimacy=rel_intimacy,
+            traits=self.trait_list,
+            memories=self.core_memories,
+        )
+        for pnode in promoted_nodes:
+            logger.info(f"🌱 [认知耳濡目染晋升] {self.character_name} 从亲友 {speaker_id} 处习得 L1 概念节点: {pnode.title}")
+
     def get_common_chat_payload(
         self,
         context: str,
@@ -338,6 +358,7 @@ class PsiAvatar:
             profession=self.profession,
             traits=self.trait_list,
             memories=self.core_memories,
+            epistemic_graph=self.epistemic_graph,
         )
         epistemic_directive = EpistemicDomainEvaluator.render_prompt_directive(
             report=epistemic_report,
@@ -791,6 +812,7 @@ class PsiAvatar:
             "psi_live_state": engine_snapshot,
             "trait_memory_bank": self.trait_list,  # 持久化特质库
             "core_memory_bank": [asdict(m) if hasattr(m, "__dataclass_fields__") else m for m in self.core_memories],   # 核心记忆库
+            "epistemic_graph": self.epistemic_graph.to_dict(),  # L0~L3 个人认知本体树与职业轶事卡片
             "autonomous_appraiser": self.appraiser.to_dict(),
             "chat_history": self.message_history.export_history() if hasattr(self.message_history,
                                                                              'export_history') else []
@@ -844,9 +866,22 @@ class PsiAvatar:
             # 3. 恢复静态特质知识库
             self.trait_list = archive_data.get("trait_memory_bank", [])
 
-            # 4. 恢复强类型核心记忆库
+            # 4. 恢复强类型核心记忆库与个人认知本体树（兼容无 epistemic_graph 的旧存档）
             raw_core_mems = archive_data.get("core_memory_bank", [])
             self.core_memories = [CoreMemoryNode.from_dict(m) for m in raw_core_mems]
+
+            if "epistemic_graph" in archive_data and archive_data["epistemic_graph"]:
+                self.epistemic_graph = PersonalEpistemicGraph.from_dict(
+                    archive_data["epistemic_graph"],
+                    fallback_profession=self.profession,
+                    embedding_fn=self.retriever.embedding_fn,
+                )
+            else:
+                self.epistemic_graph = PersonalEpistemicGraph(
+                    profession=self.profession,
+                    embedding_fn=self.retriever.embedding_fn,
+                )
+                self.epistemic_graph.sync_from_traits_and_memories(self.trait_list, self.core_memories)
 
             # 5. 🌟 融合第二个方法的亮点：防御性清洗对话历史时间戳后再交由 message_history 加载
             if hasattr(self.message_history, 'load_history') and "chat_history" in archive_data:
