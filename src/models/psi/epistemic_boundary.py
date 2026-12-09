@@ -65,6 +65,12 @@ ACHIEVEMENT_SHARING_HINTS: Tuple[str, ...] = (
     "built", "implemented", "finished", "shipped", "solved",
 )
 
+# 标识“角色不具备该领域经验 / 划清身份边界”的否定语义词（严禁将此类第一人称否定记忆误挂载为 L2 专业经验）
+NEGATION_EXPERIENCE_MARKERS: Tuple[str, ...] = (
+    "不了解", "不懂", "不熟悉", "不在", "不是", "并非", "没概念", "不认识", "无关", "外行", "盲区",
+    "天书", "不会", "没接触", "不从事", "不属于", "不需要报名", "认错人",
+)
+
 
 # ==============================================================================
 # 1. L0 ~ L3 四级个人认知本体节点与职业轶事微卡片数据结构
@@ -349,8 +355,12 @@ class PersonalEpistemicGraph:
             )
             if not node or node.perspective_focus != "first_person" or node.credibility < 0.90:
                 continue
+            fact_text = str(node.fact_summary or "")
+            # 拦截否定句与跨界免责声明记忆（如“并不在科室工作，也不熟悉医疗行业”、“表示自己不了解Spring框架”）
+            if any(neg in fact_text for neg in NEGATION_EXPERIENCE_MARKERS):
+                continue
             ents = [str(e).strip() for e in (node.involved_entities or []) if str(e).strip()]
-            clusters = _detect_concept_clusters(f"{node.fact_summary} {' '.join(ents)}")
+            clusters = _detect_concept_clusters(f"{fact_text} {' '.join(ents)}")
             for c in clusters:
                 if c in SPECIALIZED_DOMAIN_META:
                     nid = f"exp_{c}_{ents[0].lower() if ents else 'mem'}"
@@ -358,7 +368,7 @@ class PersonalEpistemicGraph:
                         self.nodes[nid] = EpistemicNode(
                             node_id=nid,
                             domain=c,
-                            title=f"亲历实践经验: {node.fact_summary[:24]}",
+                            title=f"亲历实践经验: {fact_text[:24]}",
                             mastery_level=2,
                             keywords=ents,
                             source="experience",
@@ -700,10 +710,11 @@ class EpistemicDomainEvaluator:
         trait_E = float(ocean.get("E", 0.5))
         is_close = intimacy >= 0.50 or rel_type in ("spouse", "confidant", "friend", "parent", "child", "sibling")
 
-        # --- L3: 核心看家专长 + 微型职业轶事卡片注入 ---
+        # --- L3: 核心看家专长 + 微型职业轶事卡片注入（严防逐字背诵被二次抽回记忆库）---
         if report.mastery_level == 3:
             anecdote_line = (
-                f"- 💼 [PERSONAL WORK ANECDOTE (仅供自然化用，切勿生硬背诵)]: 你自己亲身经历过类似工作细节——“{report.recalled_anecdote}”。若语境合适，可随口带出一嘴这种真实行内体感。\n"
+                f"- 💼 [PERSONAL WORK INTUITION SEED (绝对严禁照抄原文句式！)]: 背景参考——({report.recalled_anecdote})。"
+                "扮演铁律：**绝对禁止**在回复中逐字复述括号里的故事或原句！仅提取其中的技术直觉（如并发锁/边界检查/配伍风险），用你自己不超 15 字的极简口语点拨对方即可。\n"
                 if report.recalled_anecdote
                 else ""
             )
