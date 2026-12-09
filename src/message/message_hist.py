@@ -17,17 +17,43 @@ class AvatarChatHistory:
         self.history: list[ChatTurnNode] = []
         self.max_turns = max_turns  # 限制历史轮数，防止 Token 爆表
 
-    def add_user_message(self, content: str, speaker="no init", credibility=1.0) -> None:
+    def add_user_message(
+        self,
+        content: str,
+        speaker: str = "no init",
+        credibility: float = 1.0,
+        emotion_snapshot: dict | None = None,
+    ) -> None:
         """记录当前回合人类用户的输入"""
         self.history.append(
-            ChatTurnNode(role="user", content=content, timestamp=get_now_time_iso(), speaker=speaker, credibility=credibility)
+            ChatTurnNode(
+                role="user",
+                content=content,
+                timestamp=get_now_time_iso(),
+                speaker=speaker,
+                credibility=credibility,
+                emotion_snapshot=dict(emotion_snapshot or {}),
+            )
         )
         self._truncate_history()
 
-    def add_assistant_message(self, content: str, speaker="the machine", credibility=0.75) -> None:
-        """记录当前回合大模型生成的助理回复"""
+    def add_assistant_message(
+        self,
+        content: str,
+        speaker: str = "the machine",
+        credibility: float = 0.75,
+        emotion_snapshot: dict | None = None,
+    ) -> None:
+        """记录当前回合大模型生成的助理回复（写入真实角色名与情绪快照）"""
         self.history.append(
-            ChatTurnNode(role="assistant", content=content, timestamp=get_now_time_iso(), speaker=speaker, credibility=credibility)
+            ChatTurnNode(
+                role="assistant",
+                content=content,
+                timestamp=get_now_time_iso(),
+                speaker=speaker,
+                credibility=credibility,
+                emotion_snapshot=dict(emotion_snapshot or {}),
+            )
         )
         self._truncate_history()
 
@@ -92,6 +118,7 @@ class AvatarChatHistory:
                     timestamp=ts_str,
                     speaker=data.get("speaker", "unknown"),
                     credibility=float(data.get("credibility", 1.0)),
+                    emotion_snapshot=dict(data.get("emotion_snapshot") or {}),
                 )
             )
         self.history = hydrated
