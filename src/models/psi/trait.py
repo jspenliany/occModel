@@ -24,11 +24,11 @@ def build_default_occ_sensitivity(domain: str, action_mode: str = "neutral") -> 
     mode = str(action_mode or "neutral").lower()
     base = dict(DOMAIN_DEFAULT_OCC_SENSITIVITY.get(dom, DOMAIN_DEFAULT_OCC_SENSITIVITY["preference"]))
 
-    # 对于双极领域（preference / habit / social_style / cognitive_pattern），avoid 时翻转正偏置符号
-    if dom in ("preference", "habit", "social_style", "cognitive_pattern"):
+    # 对于双极领域（含 ideology），approach 为正偏置、avoid 为负偏置、neutral 归零
+    if dom in ("preference", "habit", "social_style", "cognitive_pattern", "ideology"):
         sign = -1.0 if mode == "avoid" else (1.0 if mode == "approach" else 0.0)
         base["appealing_bias"] = round(abs(base["appealing_bias"]) * sign, 3)
-        if dom in ("social_style", "cognitive_pattern"):
+        if dom in ("social_style", "cognitive_pattern", "ideology"):
             base["blame_bias"] = round(abs(base["blame_bias"]) * sign, 3)
     return base
 
@@ -96,60 +96,65 @@ class TraitNormalizer:
         self.llm_client = llm_client
         self.model_name = model_name
 
-    def normalize_new_chunk(self, messages: list, temperature: float=0.15) -> tuple[NodeDict,NodeDict]:
+    def normalize_new_chunk(
+        self,
+        messages: list,
+        temperature: float = 0.15,
+        max_tokens: int = 2048,
+    ) -> tuple[NodeDict, NodeDict]:
         """
         接收散落特质碎片，通过 LLM 降维标准化，最终返回用于混合存储的完整对象
         """
-        logger.debug(f"trait normalization ...begin")
+        logger.debug("trait normalization ...begin")
+        raw_text = ""
         try:
             response = self.llm_client.chat.completions.create(
                 model=self.model_name,
                 messages=messages,
                 temperature=temperature,
+                max_tokens=max_tokens,
             )
-            raw_text = response.choices[0].message.content.strip()
-            logger.info(f"trait normalization successfully synced to memory block. \n{raw_text}\n")
+            raw_text = (response.choices[0].message.content or "").strip()
             trait_and_memory = extract_and_parse_json(raw_text)
             if trait_and_memory:
                 trait_list = trait_and_memory.get("extracted_traits") or []
                 memory_list = trait_and_memory.get("extracted_memories") or []
-                logger.debug(f"{trait_list}....{memory_list}")
+                logger.info(f"Trait normalization parsed successfully (traits={len(trait_list)}, memories={len(memory_list)}).")
+                logger.debug(f"Raw JSON:\n{raw_text}\nParsed: {trait_list}....{memory_list}")
                 now_iso = get_now_time_iso()
-                # 拼装双轨制最终存储实体（原文承载语感，参数用于精准硬检索）
-                trait_node:NodeDict = {
+                trait_node: NodeDict = {
                     "avatar_id": "not_init",
-                    "raw_text": raw_text.strip(),
+                    "raw_text": raw_text,
                     "normalized_params": trait_list,
                     "node_type": "trait_node",
                     "timestamp": now_iso,
                 }
-                memory_node:NodeDict = {
+                memory_node: NodeDict = {
                     "avatar_id": "not_init",
-                    "raw_text": raw_text.strip(),
+                    "raw_text": raw_text,
                     "normalized_params": memory_list,
                     "node_type": "memory_node",
                     "timestamp": now_iso,
                 }
-                logger.info("Trait normalization successfully synced to memory block.")
                 return trait_node, memory_node
             else:
-                logger.debug(f"trait normalization failed. \n{raw_text}\n")
+                logger.warning(f"Trait normalization returned empty JSON dict. Preview: {raw_text[:200]!r}")
                 now_iso = get_now_time_iso()
                 trait_node = empty_node()
-                trait_node["raw_text"] = raw_text.strip()
+                trait_node["raw_text"] = raw_text
                 trait_node["node_type"] = "trait_node"
                 trait_node["timestamp"] = now_iso
 
                 memory_node = empty_node()
-                memory_node["raw_text"] = raw_text.strip()
+                memory_node["raw_text"] = raw_text
                 memory_node["node_type"] = "memory_node"
                 memory_node["timestamp"] = now_iso
+                return trait_node, memory_node
 
-                return trait_node,memory_node
-
-        except (json.JSONDecodeError, KeyError, Exception) as e:
-            logger.error(f"Ti-Engine Guard Triggered! Normalization output invalid: {e}")
-            # 优雅的错误回退机制
+        except Exception as e:
+            logger.error(
+                f"Ti-Engine Guard Triggered! Normalization output invalid/truncated: {e} | Tail preview: {raw_text[-180:]!r}"
+            )
             now_iso = get_now_time_iso()
             trait_node = empty_node()
             trait_node["raw_text"] = "error"
@@ -159,4 +164,4 @@ class TraitNormalizer:
             memory_node["raw_text"] = "error"
             memory_node["node_type"] = "memory_node"
             memory_node["timestamp"] = now_iso
-            return trait_node,memory_node
+            return trait_node, memory_node

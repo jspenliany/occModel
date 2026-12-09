@@ -278,12 +278,20 @@ class PsiAvatar:
         return self.appraiser.tick_idle_and_propose(elapsed_minutes=elapsed_minutes, now=now)
 
     def record_chat_turn(self, user_input: str, assistant_reply: str, speaker_id: str = "unknown_stranger") -> None:
-        """在对话生成成功后，成对写入对话历史，并推进已表达的内生议程（防每轮机械复读催睡）"""
+        """在对话生成成功后，成对写入对话历史（附带真实角色名与情绪快照），并推进已表达的内生议程"""
         if not (user_input or "").strip():
             return
-        self.message_history.add_user_message(user_input, speaker=speaker_id)
+        speaker_emos = self.engine.e_layer.get_emotions_for_speaker(speaker_id)
+        emo_snap = {
+            k: round(float(v), 3)
+            for k, v in sorted(speaker_emos.items(), key=lambda x: x[1], reverse=True)[:3]
+            if round(float(v), 2) > 0.0
+        }
+        self.message_history.add_user_message(user_input, speaker=speaker_id, emotion_snapshot=emo_snap)
         if hasattr(self.message_history, "add_assistant_message"):
-            self.message_history.add_assistant_message(assistant_reply)
+            self.message_history.add_assistant_message(
+                assistant_reply, speaker=self.character_name, emotion_snapshot=emo_snap
+            )
         elif hasattr(self.message_history, "add_ai_message"):
             self.message_history.add_ai_message(assistant_reply)
         else:
@@ -763,6 +771,33 @@ class PsiAvatar:
             source_mode="dialogue",
         )
 
+    @staticmethod
+    def _split_long_lore_segments(text: str, max_segment_chars: int = 120) -> list[str]:
+        """
+        将超长人设传记按中英文句号/分号安全切分为 <= max_segment_chars 的语义短段，
+        彻底防止 300+ 字长传记单次吐出 20+ 个 JSON 节点撞上本地 llama.cpp 输出 token 上限导致截断全丢。
+        """
+        clean = (text or "").strip()
+        if len(clean) <= max_segment_chars:
+            return [clean] if clean else []
+
+        import re as _re
+        raw_sentences = [s.strip() for s in _re.split(r"(?<=[。！？；.!?;])", clean) if s.strip()]
+        if len(raw_sentences) <= 1:
+            return [clean]
+
+        segments: list[str] = []
+        current_buf = ""
+        for sent in raw_sentences:
+            if current_buf and len(current_buf) + len(sent) > max_segment_chars:
+                segments.append(current_buf.strip())
+                current_buf = sent
+            else:
+                current_buf += sent
+        if current_buf.strip():
+            segments.append(current_buf.strip())
+        return segments
+
     def append_new_trait(
         self,
         trait_text: str,
@@ -771,29 +806,39 @@ class PsiAvatar:
         source_mode: str = "self_lore",
     ) -> str:
         logger.debug(f"append_new_trait ({source_mode}) trait_text: {trait_text}...begin")
-        message_list = self.get_trait_payload("", trait_text, source_mode=source_mode)
         if self.trait_factory is None:
             logger.error(f"append_new_trait message: {trait_text} no trait factory")
             return trait_text
 
-        # 1. 通过大模型获取规范化的特质节点与记忆节点列表
-        trait_node, memory_node = self.trait_factory.normalize_new_chunk(message_list, temperature=temperature)
-        new_trait_list = trait_node.get("normalized_params")
-        trait_time = trait_node.get("timestamp")
-        new_memory_list = memory_node.get("normalized_params") or []
-        memory_time = memory_node.get("timestamp")
+        # 在 self_lore 模式下对超长人设自动分块逐段抽取合并，彻底避免输出 JSON 超长被截断清零
+        segments = (
+            self._split_long_lore_segments(trait_text, max_segment_chars=120)
+            if source_mode == "self_lore"
+            else [trait_text]
+        )
 
-        # 防御性主语纠偏：在 self_lore（角色自身设定注入）模式下，若模型惯性残留了“用户”主语前缀，自动纠正为角色真名
-        if source_mode == "self_lore" and isinstance(new_memory_list, list):
-            for mem_item in new_memory_list:
-                if isinstance(mem_item, dict):
-                    fact_raw = str(mem_item.get("fact_summary") or "").strip()
-                    if fact_raw.startswith("用户"):
-                        mem_item["fact_summary"] = f"{self.character_name} {fact_raw[2:].lstrip()}".strip()
-                    mem_item["perspective_focus"] = "first_person"
+        for seg in segments:
+            if not seg.strip():
+                continue
+            message_list = self.get_trait_payload("", seg, source_mode=source_mode)
+            trait_node, memory_node = self.trait_factory.normalize_new_chunk(message_list, temperature=temperature)
+            new_trait_list = trait_node.get("normalized_params")
+            trait_time = trait_node.get("timestamp")
+            new_memory_list = memory_node.get("normalized_params") or []
+            memory_time = memory_node.get("timestamp")
 
-        self.update_trait(new_trait_list, trait_time)
-        self.update_memory(new_memory_list, memory_time, emotion_context=emotion_context)
+            # 防御性主语纠偏：在 self_lore（角色自身设定注入）模式下，若模型惯性残留了“用户”主语前缀，自动纠正为角色真名
+            if source_mode == "self_lore" and isinstance(new_memory_list, list):
+                for mem_item in new_memory_list:
+                    if isinstance(mem_item, dict):
+                        fact_raw = str(mem_item.get("fact_summary") or "").strip()
+                        if fact_raw.startswith("用户"):
+                            mem_item["fact_summary"] = f"{self.character_name} {fact_raw[2:].lstrip()}".strip()
+                        mem_item["perspective_focus"] = "first_person"
+
+            self.update_trait(new_trait_list, trait_time)
+            self.update_memory(new_memory_list, memory_time, emotion_context=emotion_context)
+
         return "success"
 
     def export_avatar_state(self) -> dict:
