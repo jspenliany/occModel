@@ -272,7 +272,7 @@ class AutonomousAppraisalSchema(RawAppraisalSchema):
     )
     emergent_subgoal: Optional[str] = Field(
         default=None,
-        description="若对话催生了一个新的具体子意图/行动步骤，用简短一句话描述；若无则为 null"
+        description="若对话催生了一个新的跨回合具体子意图/行动步骤，用简短简体中文描述（禁止英文蛇形命名；单轮即可当场答完的普通纠错/回答填 null）"
     )
 
 
@@ -920,30 +920,40 @@ class AutonomousPlanTree:
                         self._complete_node_and_rollup(parent, motive_tank)
 
     def graft_emergent_subgoal(self, subgoal_text: str, motive_tank: PSIMotiveTank) -> Optional[PlanNode]:
-        """将对话中新涌现的具体子意图挂载到当前主导根目标之下"""
+        """
+        将对话中新涌现的具体意图加入目标树：
+        - 仅当当前主导根目标属于【系统生理/情感内生宏目标模板 (ENDOGENOUS_TEMPLATES)】时才挂载为其子节点；
+        - 若是外部跳跃式日常话题涌现的独立意图（如评估发布会、纠正某句误解），一律作为独立顶层单节点 (parent_id=None)，
+          彻底杜绝把“纠正企鹅/算术题”错误挂载到“苹果发布会”父节点下的乱伦树结构！
+        """
         clean_text = (subgoal_text or "").strip()
         if not clean_text:
             return None
 
-        # 防止同名子目标重复嫁接
+        # 防止同名目标重复创建
         for existing in self.nodes.values():
             if existing.status not in ("completed", "abandoned") and (
                 clean_text in existing.title or existing.title in clean_text
             ):
                 return existing
 
+        template_root_titles = {tpl["title"] for tpl in self.ENDOGENOUS_TEMPLATES.values()}
         parent_id: Optional[str] = None
         dom_drive, _ = motive_tank.get_dominant_drive()
+
         if self.dominant_plan_id and self.dominant_plan_id in self.nodes:
             dom_node = self.nodes[self.dominant_plan_id]
-            parent_id = dom_node.parent_id or dom_node.plan_id
+            root_id = dom_node.parent_id or dom_node.plan_id
+            root_node = self.nodes.get(root_id)
+            if root_node is not None and root_node.title in template_root_titles:
+                parent_id = root_id
 
         return self.add_plan(
             title=clean_text[:36],
             description=clean_text,
             parent_id=parent_id,
             source="endogenous",
-            linked_drives={dom_drive: 0.35, "competence_control": 0.15},
+            linked_drives={dom_drive: 0.25, "competence_control": 0.15},
             base_importance=0.68,
             proactive_impulse=clean_text,
         )
@@ -1425,7 +1435,7 @@ class CognitiveAppraiser:
     "competence_control": 0.0
   },
   "plan_impacts": [],
-  "emergent_subgoal": null
+  "emergent_subgoal": null // 若有跨回合新意图请用简短简体中文，单轮当场可答完的对话填 null，严禁英文蛇形命名
 }"""
                 sys_content = SYSTEM_APPRAISAL_PROMPT.format(
                     character_context=char_ctx,
