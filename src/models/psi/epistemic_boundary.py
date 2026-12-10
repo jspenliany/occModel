@@ -11,29 +11,104 @@ from src.models.memory.retriever import (
 
 
 # ==============================================================================
-# 0. 宏观专业壁垒域元数据（生活常识域 diet_food/rest_fatigue/pets_animals 等人人皆懂，不设壁垒）
+# 0. 11 大宏观专业壁垒域元数据（严格只放【硬核专业术语】作为 technical_terms，
+#    彻底剥离“护士/医生/老师/警察/电工/老板”等日常身份词，防止生活八卦误触发专业盲区）
 # ==============================================================================
 
 SPECIALIZED_DOMAIN_META: Dict[str, Dict[str, Any]] = {
     "coding_software": {
         "label_zh": "软件工程与代码开发",
-        "forbidden_jargon_examples": "单元测试(unit test)、边界条件(edge case)、微服务、IOC容器、并发死锁、重构、架构解耦",
+        "forbidden_jargon_examples": "单元测试(unit test)、边界条件(edge case)、微服务、IOC容器、并发死锁、重构、幂等锁",
+        "technical_terms": (
+            "spring", "springboot", "jdk", "java", "python", "react", "vue", "typescript", "sql", "redis",
+            "docker", "kubernetes", "git", "bug", "review", "api", "框架", "借阅模块", "解约模块", "模块开发",
+            "代码", "写代码", "编程", "程序开发", "接口", "数据库", "单测", "单元测试", "死锁", "重构",
+            "系统架构", "微服务", "算法", "编译", "幂等锁", "并发", "前端", "后端", "模型微调",
+        ),
     },
     "medical_pharma": {
         "label_zh": "临床医学与药学药房",
-        "forbidden_jargon_examples": "药物代谢动力学、配伍禁忌、处方审核规范、血药浓度、临床路径",
+        "forbidden_jargon_examples": "药物代谢动力学、配伍禁忌、处方审核规范、血药浓度、临床路径、术式入路",
+        "technical_terms": (
+            "处方", "配伍", "配伍禁忌", "头孢", "抗生素", "双硫仑", "药代动力学", "血药浓度", "集采", "药典",
+            "毒麻精放", "临床路径", "开颅", "主刀", "手术入路", "缝合术", "胸腔镜", "核磁阅片", "导管介入",
+            "静脉穿刺", "留置针", "护理文书", "三查七对", "医嘱执行", "资格考试", "医疗资格考试", "执业药师",
+            "执业医师", "问诊鉴别", "影像阅片", "病理切片",
+        ),
     },
     "aerospace_scifi": {
         "label_zh": "航空航天与轨道工程",
         "forbidden_jargon_examples": "凯斯勒现象(Kessler syndrome)、比冲、霍曼转移轨道、气动热力学、推重比",
+        "technical_terms": (
+            "星舰", "星链", "可回收火箭", "凯斯勒", "比冲", "霍曼转移", "低轨卫星", "推重比", "气动回收",
+            "运载火箭", "starship", "starlink", "rocket", "kessler",
+        ),
     },
     "music_stage": {
         "label_zh": "声乐演唱与编曲舞台",
         "forbidden_jargon_examples": "混响压缩比、咽音共鸣腔、母带处理、和声进行、耳返监听调音",
+        "technical_terms": (
+            "编曲", "混音", "母带", "耳返", "咽音", "共鸣腔", "和声进行", "声乐", "录音棚", "真假音转换",
+            "调音台", "分轨", "监听", "demo",
+        ),
     },
-    "finance_legal": {
-        "label_zh": "金融衍生品与法律实务",
-        "forbidden_jargon_examples": "风险敞口对冲、留置权抗辩、久期凸性、破产隔离",
+    "finance_banking": {
+        "label_zh": "银行金融与财税实务",
+        "forbidden_jargon_examples": "风险敞口对冲、久期凸性、LPR加点基点、同业拆借、表外业务、反洗钱尽调",
+        "technical_terms": (
+            "对公业务", "授信审批", "风控模型", "反洗钱", "同业拆借", "表外业务", "久期", "期权", "做空",
+            "杠杆", "量化", "财报审计", "资产负债表", "坏账拨备", "柜面轧账", "lpr", "基点", "贴现",
+        ),
+    },
+    "legal_judicial": {
+        "label_zh": "法律实务与司法审判",
+        "forbidden_jargon_examples": "举证责任倒置、诉前保全、构成要件该当性、善意取得、执行异议、庭审质证",
+        "technical_terms": (
+            "法条", "诉讼", "仲裁", "庭审", "质证", "举证责任", "诉前保全", "判决书", "合议庭", "起诉状",
+            "案由", "管辖权", "留置权", "善意取得", "违约金调整", "法考", "量刑", "辩护词", "执行异议",
+        ),
+    },
+    "policing_security": {
+        "label_zh": "警务执法与治安勤务",
+        "forbidden_jargon_examples": "受立案程序、治安管理处罚裁量、刑事拘留提请批捕、现场勘验笔录、接处警规范",
+        "technical_terms": (
+            "接处警", "受立案", "治安处罚", "笔录", "讯问", "刑事拘留", "取保候审", "现场勘验", "法医鉴定",
+            "盘查规范", "警情研判", "巡逻布控", "执法记录仪", "调解协议",
+        ),
+    },
+    "education_academia": {
+        "label_zh": "基础教育与高校学术",
+        "forbidden_jargon_examples": "教学大纲课程思政、核心素养评价体系、SCI一区同行评审、国自然基金标书、开题答辩",
+        "technical_terms": (
+            "教案", "备课", "公开课", "教研组", "学情分析", "分层作业", "国自然", "基金标书", "sci",
+            "同行评审", "开题答辩", "盲审", "课题组", "核心期刊", "教资考试", "评职称论文",
+        ),
+    },
+    "trades_maintenance": {
+        "label_zh": "水电暖通与家电维修",
+        "forbidden_jargon_examples": "空开漏保脱扣曲线、压缩机过载保护、冷媒R32抽真空保压、PPR热熔承插、三相电相序",
+        "technical_terms": (
+            "空开", "漏电保护", "漏保", "三相电", "零火线", "万用表", "摇表", "绝缘电阻", "配电箱",
+            "冷媒", "氟利昂", "抽真空", "压缩机", "四通阀", "外机主板", "毛细管", "ppr", "热熔",
+            "水压打压", "止回阀", "角阀", "存水弯", "地漏反味", "疏通管道",
+        ),
+    },
+    "industrial_retail_ops": {
+        "label_zh": "纺织制造、商超零售与经营管理",
+        "forbidden_jargon_examples": "经纬纱支密度、挡车工断头接头、商超动销率与SKU损耗盘点、KPI绩效校准、现金流周转",
+        "technical_terms": (
+            "经纱", "纬纱", "纱支", "织布机", "细纱机", "挡车", "断头接头", "验布", "疵点", "定型机",
+            "sku", "动销率", "临期盘点", "陈列排面", "损耗率", "理货补货", "客单价", "毛利率", "翻台率",
+            "进销存", "供应链账期", "okr", "kpi", "绩效校准", "跨部门拉通", "hc预算",
+        ),
+    },
+    "domestic_service": {
+        "label_zh": "专业家政保洁与收纳护理",
+        "forbidden_jargon_examples": "中性酶解去油剂配比、石材结晶养护、分区色标抹布防交叉污染、高温蒸汽除螨",
+        "technical_terms": (
+            "石材结晶", "高温蒸汽除螨", "开荒保洁", "色标抹布", "酶解去油", "重油烟拆洗", "全屋断舍离收纳",
+            "月嫂护理", "产康催乳", "精细熨烫",
+        ),
     },
 }
 
@@ -54,15 +129,39 @@ PROFESSION_DOMAIN_KEYWORDS: Dict[str, Tuple[str, ...]] = {
         "aerospace", "astronaut", "astrophysicist", "rocket",
         "航天", "宇航", "天文", "火箭",
     ),
-    "finance_legal": (
-        "lawyer", "attorney", "trader", "auditor", "banker", "analyst", "accountant",
-        "律师", "法务", "交易员", "审计", "金融", "会计",
+    "finance_banking": (
+        "banker", "bank", "teller", "trader", "auditor", "accountant", "finance", "analyst",
+        "银行", "银行职员", "柜员", "客户经理", "交易员", "审计", "金融", "会计",
+    ),
+    "legal_judicial": (
+        "lawyer", "attorney", "judge", "prosecutor", "legal",
+        "律师", "法务", "法官", "检察官",
+    ),
+    "policing_security": (
+        "police", "officer", "auxiliary police", "detective",
+        "警察", "民警", "刑警", "交警", "辅警",
+    ),
+    "education_academia": (
+        "teacher", "professor", "lecturer", "researcher",
+        "老师", "教师", "班主任", "大学教授", "教授", "讲师",
+    ),
+    "trades_maintenance": (
+        "electrician", "plumber", "hvac", "technician", "repair",
+        "电工", "水管工", "水电工", "空调维修", "家电维修", "维修师傅",
+    ),
+    "industrial_retail_ops": (
+        "textile", "factory", "cashier", "retail", "manager", "shop owner", "boss", "merchant",
+        "纺织工人", "纺织", "挡车工", "超市营业员", "营业员", "收银员", "部门经理", "经理", "个体户", "老板", "店主",
+    ),
+    "domestic_service": (
+        "housekeeper", "cleaner", "nanny", "maid",
+        "家政", "保洁", "家政保洁", "月嫂", "整理师",
     ),
 }
 
 ACHIEVEMENT_SHARING_HINTS: Tuple[str, ...] = (
     "开发了", "实现了", "写完了", "搞定了", "完成了", "做出来了", "上线了", "通过了", "发了论文", "拿下了",
-    "built", "implemented", "finished", "shipped", "solved",
+    "修好了", "胜诉了", "结案了", "中标了", "built", "implemented", "finished", "shipped", "solved",
 )
 
 # 标识“角色不具备该领域经验 / 划清身份边界”的否定语义词（严禁将此类第一人称否定记忆误挂载为 L2 专业经验）
@@ -85,7 +184,7 @@ class EpistemicNode:
       * 3 (L3 Core Specialty): 看家饭碗/硬核发烧专长，具备直觉与踩坑经验；
       * 2 (L2 Adjacent Peer): 同域相邻常识，懂大逻辑但非日常主攻技术栈；
       * 1 (L1 Heard-of / Osmosis): 耳濡目染/听亲友提过名字，仅知皮毛不懂底层原理；
-      * 0 (L0 Blind Spot / Sub-Domain Exclusion): 显式盲区（含“同行不同岗”盲区，如药剂师对外科主刀、后端对3D美术）。
+      * 0 (L0 Blind Spot / Sub-Domain Exclusion): 显式盲区（含“同行不同岗”盲区）。
     """
     node_id: str
     domain: str
@@ -120,8 +219,8 @@ class EpistemicNode:
 @dataclass
 class WorkAnecdoteCard:
     """
-    微型个人职业轶事卡片（Episodic Work Lore Micro-RAG）：
-    仅在角色命中 L3 深度本行专长时按需召回 1 条，赋予“随口聊起上周工作真实小插曲”的烟火气，告别教科书式背诵。
+    微型个人职业直觉卡片（Episodic Work Lore Micro-RAG）：
+    仅在角色命中 L3 深度本行专长时按需召回 1 条，严禁逐字背诵，仅提供行内实战直觉。
     """
     card_id: str
     domain: str
@@ -149,7 +248,7 @@ class WorkAnecdoteCard:
 class EpistemicBoundaryReport:
     """角色对当前用户输入话题的细粒度 L0~L3 知识边界裁决报告"""
     status: str  # "in_domain" (L2/L3) | "heard_of_osmosis" (L1) | "peer_blind_spot" (同域隔行L0) | "out_of_domain" (跨行L0) | "general_common"
-    mastery_level: int = -1  # -1=通用日常常识, 0=L0盲区, 1=L1耳濡目染, 2=L2同行相邻, 3=L3核心看家专长
+    mastery_level: int = -1  # -1=生活日常常识, 0=L0盲区, 1=L1耳濡目染, 2=L2同行相邻, 3=L3核心看家专长
     matched_node_title: str = ""
     learned_from_speaker: str = ""
     recalled_anecdote: str = ""
@@ -162,36 +261,64 @@ class EpistemicBoundaryReport:
 
 
 # ==============================================================================
-# 2. 细分岗位先天本体种子模板库（精确刻画“同行不同岗”的子体系差异）
+# 2. 全社会常见细分岗位先天本体种子库（19 类职业，精确刻画“同行不同岗”差异）
 # ==============================================================================
 
 ROLE_ONTOLOGY_ARCHETYPES: List[Dict[str, Any]] = [
+    # --- 医疗药学系：药剂师 / 医生 / 护士 ---
     {
         "match_keywords": ("pharmacist", "pharmacy", "药师", "药剂", "药房"),
         "primary_domain": "medical_pharma",
         "nodes": [
             EpistemicNode("pharma_rx", "medical_pharma", "门诊处方审核与配伍禁忌", 3,
-                          ["处方", "配伍", "头孢", "抗生素", "剂量", "发药", "药房", "药师", "药剂", "用药", "不良反应", "双硫仑"]),
+                          ["处方", "配伍", "配伍禁忌", "头孢", "抗生素", "剂量", "发药", "药房", "药师", "药剂", "双硫仑", "执业药师"]),
             EpistemicNode("pharma_policy", "medical_pharma", "药品集采目录与药事管理", 3,
-                          ["集采", "医保", "原研药", "仿制药", "盘库", "效期", "麻醉药品", "药典"]),
-            EpistemicNode("pharma_hosp", "medical_pharma", "医院科室协作与医护职称考", 2,
-                          ["医院", "科室", "临床", "护士", "医生", "资格考试", "值班", "夜班", "门诊"]),
+                          ["集采", "医保", "原研药", "仿制药", "盘库", "效期", "毒麻精放", "药典"]),
+            EpistemicNode("pharma_hosp", "medical_pharma", "医院药事协作与医疗资格考", 2,
+                          ["临床路径", "资格考试", "医疗资格考试", "医嘱执行"]),
             EpistemicNode("pharma_blind_surg", "medical_pharma", "外科手术主刀与影像阅片（医内隔岗盲区）", 0,
                           ["开颅", "主刀", "手术入路", "缝合术", "胸腔镜", "核磁阅片", "导管介入", "外科手术"]),
         ],
         "anecdotes": [
-            WorkAnecdoteCard(
-                "anec_pharma_1", "medical_pharma",
-                ["处方", "配伍", "头孢", "药", "用药", "审核", "风险"],
-                "前阵子窗口发药刚拦下一张头孢配藿香正气水的处方，差点引发双硫仑反应，病人一开始还嫌我啰嗦。"
-            ),
-            WorkAnecdoteCard(
-                "anec_pharma_2", "medical_pharma",
-                ["盘库", "核对", "资格考试", "夜班", "药房", "集采"],
-                "月底药房盘点毒麻精放药品账物相符的时候，差半片都得全科翻底朝天核对，跟过筛子一样。"
-            ),
+            WorkAnecdoteCard("anec_pharma_1", "medical_pharma", ["处方", "配伍", "头孢", "抗生素", "双硫仑"],
+                             "窗口发药拦截过头孢配含酒精中成药的双硫仑风险，核对配伍不能大意。"),
+            WorkAnecdoteCard("anec_pharma_2", "medical_pharma", ["盘库", "集采", "资格考试", "毒麻精放"],
+                             "月底药房盘点毒麻精放账物相符时差半片都得复核全单。"),
         ],
     },
+    {
+        "match_keywords": ("doctor", "physician", "surgeon", "clinician", "医生", "医师", "外科"),
+        "primary_domain": "medical_pharma",
+        "nodes": [
+            EpistemicNode("doc_core", "medical_pharma", "临床问诊鉴别、手术方案与诊疗路径", 3,
+                          ["问诊鉴别", "临床路径", "手术入路", "主刀", "缝合术", "胸腔镜", "执业医师", "影像阅片", "病理切片", "处方"]),
+            EpistemicNode("doc_adj", "medical_pharma", "常规用药配伍与护理协同", 2,
+                          ["头孢", "抗生素", "配伍", "医保", "集采", "资格考试", "医疗资格考试", "医嘱执行"]),
+            EpistemicNode("doc_blind_pharma", "medical_pharma", "药房毒麻库存调拨与精细静脉护理实操（医内隔岗）", 0,
+                          ["毒麻精放", "药房盘库", "留置针", "护理文书", "三查七对"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_doc_1", "medical_pharma", ["问诊", "临床", "手术", "处方", "病理"],
+                             "临床接诊最怕症状不典型漏掉高危指征，多查一项关键指标比事后抢救稳妥。"),
+        ],
+    },
+    {
+        "match_keywords": ("nurse", "护士", "护理"),
+        "primary_domain": "medical_pharma",
+        "nodes": [
+            EpistemicNode("nurse_core", "medical_pharma", "静脉穿刺、病房护理与三查七对", 3,
+                          ["静脉穿刺", "留置针", "护理文书", "三查七对", "医嘱执行", "配液", "夜班巡房"]),
+            EpistemicNode("nurse_adj", "medical_pharma", "常规用药常识与医疗资格考", 2,
+                          ["头孢", "抗生素", "临床路径", "资格考试", "医疗资格考试"]),
+            EpistemicNode("nurse_blind_surg", "medical_pharma", "主刀手术方案决策与病理阅片（医内隔岗）", 0,
+                          ["开颅", "主刀", "手术入路", "病理切片", "药代动力学"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_nurse_1", "medical_pharma", ["留置针", "穿刺", "三查七对", "医嘱"],
+                             "夜班核对医嘱最讲究三查七对，再忙也不能省掉床头核对那一步。"),
+        ],
+    },
+    # --- 软件工程系：前端 / 通用后端软件工程师 ---
     {
         "match_keywords": ("frontend", "ui engineer", "前端"),
         "primary_domain": "coding_software",
@@ -204,11 +331,8 @@ ROLE_ONTOLOGY_ARCHETYPES: List[Dict[str, Any]] = [
                           ["spring", "springboot", "jvm", "死锁", "内核驱动", "分布式事务", "ebpf", "cuda"]),
         ],
         "anecdotes": [
-            WorkAnecdoteCard(
-                "anec_fe_1", "coding_software",
-                ["前端", "页面", "样式", "浏览器", "联调", "bug"],
-                "上次为了排查 Safari 下一个诡异的滚动穿透重绘问题，硬是跟设计稿逐像素对到半夜。"
-            ),
+            WorkAnecdoteCard("anec_fe_1", "coding_software", ["前端", "页面", "浏览器", "联调", "bug"],
+                             "跨浏览器兼容性排查最耗神，尤其是移动端滚动穿透和重绘闪屏。"),
         ],
     },
     {
@@ -216,60 +340,289 @@ ROLE_ONTOLOGY_ARCHETYPES: List[Dict[str, Any]] = [
         "primary_domain": "coding_software",
         "nodes": [
             EpistemicNode("swe_core", "coding_software", "后端业务系统架构、并发状态机与模块开发", 3,
-                          ["spring", "springboot", "jdk", "java", "python", "后端", "架构", "接口", "数据库",
-                           "模块", "借阅模块", "解约模块", "死锁", "并发", "单元测试", "单测", "重构", "代码", "bug", "上线", "开发"]),
+                          ["spring", "springboot", "jdk", "java", "python", "后端", "架构", "系统架构", "接口", "数据库",
+                           "借阅模块", "解约模块", "模块开发", "死锁", "并发", "单元测试", "单测", "重构", "代码", "写代码", "bug", "幂等锁"]),
             EpistemicNode("swe_adj", "coding_software", "客户端开发流与基础设施部署", 2,
-                          ["ios", "编译", "容器", "docker", "linux", "部署", "框架", "编程", "review"]),
+                          ["ios", "编译", "容器", "docker", "linux", "部署", "框架", "编程", "review", "模型微调"]),
             EpistemicNode("swe_blind_art", "coding_software", "3D美术次世代建模与着色器调优（同域隔岗盲区）", 0,
                           ["zbrush", "拓扑绑骨", "次世代贴图", "shader美术", "pbr材质球", "maya蒙皮"]),
         ],
         "anecdotes": [
-            WorkAnecdoteCard(
-                "anec_swe_1", "coding_software",
-                ["spring", "模块", "借阅模块", "解约模块", "状态", "单元测试", "单测", "bug", "上线"],
-                "之前写状态流转模块时，以为逻辑闭环稳过，结果线上并发连点直接打出脏数据，最后还是靠补齐边界单测和幂等锁才兜住。"
-            ),
-            WorkAnecdoteCard(
-                "anec_swe_2", "coding_software",
-                ["jdk", "框架", "重构", "升级", "依赖", "部署"],
-                "上次升底层 JDK 和框架大版本，光是反射兼容和旧三方包冲突就排了整整两天雷。"
-            ),
+            WorkAnecdoteCard("anec_swe_1", "coding_software", ["spring", "借阅模块", "解约模块", "模块开发", "单元测试", "单测", "bug", "并发"],
+                             "状态流转并发连点最容易打出脏数据，补齐边界单测和幂等锁才稳妥。"),
+            WorkAnecdoteCard("anec_swe_2", "coding_software", ["jdk", "框架", "重构", "部署"],
+                             "升底层框架大版本最怕反射兼容和旧依赖冲突。"),
         ],
     },
+    # --- 教育学术系：大学教授 / 中小学老师 ---
+    {
+        "match_keywords": ("professor", "university professor", "大学教授", "教授", "讲师"),
+        "primary_domain": "education_academia",
+        "nodes": [
+            EpistemicNode("prof_core", "education_academia", "科研课题申报、SCI同行评审与研究生培养", 3,
+                          ["国自然", "基金标书", "sci", "同行评审", "开题答辩", "盲审", "课题组", "核心期刊", "评职称论文"]),
+            EpistemicNode("prof_adj", "education_academia", "高校课堂授课与教学大纲", 2,
+                          ["备课", "教案", "学情分析"]),
+            EpistemicNode("prof_blind_k12", "education_academia", "中小学班级常规与应试提分套路（教内隔岗）", 0,
+                          ["教研组", "分层作业", "教资考试", "公开课"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_prof_1", "education_academia", ["国自然", "标书", "sci", "盲审", "论文"],
+                             "审基金标书和期刊论文最看重创新逻辑自洽，凑工作量一眼就能看出来。"),
+        ],
+    },
+    {
+        "match_keywords": ("teacher", "老师", "教师", "班主任"),
+        "primary_domain": "education_academia",
+        "nodes": [
+            EpistemicNode("teacher_core", "education_academia", "课堂备课、分层作业与班级学情管理", 3,
+                          ["教案", "备课", "公开课", "教研组", "学情分析", "分层作业", "教资考试"]),
+            EpistemicNode("teacher_adj", "education_academia", "教育教学论文与职称评审", 2,
+                          ["评职称论文", "核心期刊"]),
+            EpistemicNode("teacher_blind_uni", "education_academia", "高校国家级科研基金与SCI盲审（教内隔岗）", 0,
+                          ["国自然", "基金标书", "sci", "同行评审", "开题答辩"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_teacher_1", "education_academia", ["备课", "公开课", "学情", "分层作业"],
+                             "带班最讲究因材施教，同样的知识点不分层布置作业，后排学生根本跟不上。"),
+        ],
+    },
+    # --- 政法与司法系：法官 / 律师 / 警察 / 辅警 ---
+    {
+        "match_keywords": ("judge", "法官"),
+        "primary_domain": "legal_judicial",
+        "nodes": [
+            EpistemicNode("judge_core", "legal_judicial", "庭审驾驭、证据采信与裁判文书说理", 3,
+                          ["庭审", "质证", "举证责任", "判决书", "合议庭", "案由", "管辖权", "量刑", "执行异议", "法条"]),
+            EpistemicNode("judge_adj", "legal_judicial", "民商事诉讼代理与仲裁程序", 2,
+                          ["诉讼", "仲裁", "起诉状", "诉前保全", "法考", "违约金调整"]),
+            EpistemicNode("judge_blind_biz", "legal_judicial", "律所案源商务谈判与非诉尽调（法内隔岗）", 0,
+                          ["辩护词", "并购尽调"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_judge_1", "legal_judicial", ["庭审", "质证", "举证", "判决书"],
+                             "开庭审案只认闭环证据链，口头说得再天花乱坠没有原始凭证也没法采信。"),
+        ],
+    },
+    {
+        "match_keywords": ("lawyer", "attorney", "律师", "法务"),
+        "primary_domain": "legal_judicial",
+        "nodes": [
+            EpistemicNode("lawyer_core", "legal_judicial", "民商诉讼代理、合同风控与庭审质证", 3,
+                          ["诉讼", "仲裁", "法条", "起诉状", "诉前保全", "质证", "举证责任", "辩护词", "违约金调整", "留置权", "善意取得", "法考"]),
+            EpistemicNode("lawyer_adj", "legal_judicial", "合议庭裁判思路与执行程序", 2,
+                          ["庭审", "判决书", "管辖权", "执行异议", "案由"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_lawyer_1", "legal_judicial", ["诉讼", "举证", "保全", "法条", "违约金"],
+                             "打民商事官司最怕对手转移财产，起诉前先查清线索做诉前保全才稳。"),
+        ],
+    },
+    {
+        "match_keywords": ("auxiliary police", "辅警"),
+        "primary_domain": "policing_security",
+        "nodes": [
+            EpistemicNode("auxpol_core", "policing_security", "基层巡逻防控、先期处警协助与矛盾调解", 3,
+                          ["巡逻布控", "接处警", "执法记录仪", "调解协议", "盘查规范"]),
+            EpistemicNode("auxpol_adj", "policing_security", "治安警情基础流程", 2,
+                          ["治安处罚", "笔录", "警情研判"]),
+            EpistemicNode("auxpol_blind_cid", "policing_security", "刑事侦查提请批捕与法医勘验（警内隔岗）", 0,
+                          ["刑事拘留", "取保候审", "现场勘验", "法医鉴定", "受立案"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_auxpol_1", "policing_security", ["巡逻", "接处警", "调解", "执法记录仪"],
+                             "一线先期处警先把执法记录仪开稳、把双方情绪隔开，很多邻里纠纷当场就能降温。"),
+        ],
+    },
+    {
+        "match_keywords": ("police", "officer", "detective", "警察", "民警", "刑警", "交警"),
+        "primary_domain": "policing_security",
+        "nodes": [
+            EpistemicNode("pol_core", "policing_security", "受立案执法、治安裁量与现场勘验讯问", 3,
+                          ["接处警", "受立案", "治安处罚", "笔录", "讯问", "刑事拘留", "取保候审", "现场勘验", "盘查规范", "警情研判", "执法记录仪", "调解协议"]),
+            EpistemicNode("pol_adj", "policing_security", "巡逻防控与基础法医程序", 2,
+                          ["巡逻布控", "法医鉴定"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_pol_1", "policing_security", ["受立案", "笔录", "治安处罚", "接处警"],
+                             "办案程序容不得半点瑕疵，笔录细节和执法记录仪视频必须严丝合缝。"),
+        ],
+    },
+    # --- 金融银行系：银行职员 ---
+    {
+        "match_keywords": ("banker", "bank", "teller", "银行", "银行职员", "柜员"),
+        "primary_domain": "finance_banking",
+        "nodes": [
+            EpistemicNode("bank_core", "finance_banking", "银行柜面合规、反洗钱尽调与信贷授信", 3,
+                          ["对公业务", "授信审批", "反洗钱", "柜面轧账", "lpr", "基点", "贴现", "坏账拨备"]),
+            EpistemicNode("bank_adj", "finance_banking", "资产负债与同业金融常识", 2,
+                          ["同业拆借", "表外业务", "资产负债表", "财报审计", "风控模型"]),
+            EpistemicNode("bank_blind_quant", "finance_banking", "高频量化期权做空策略（金内隔岗）", 0,
+                          ["期权", "做空", "量化", "久期"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_bank_1", "finance_banking", ["反洗钱", "轧账", "授信", "对公"],
+                             "每天下班柜面轧账差一分钱都不能走，反洗钱大额流水核查更是红线。"),
+        ],
+    },
+    # --- 蓝领技能与家政系：电工 / 水管工 / 空调维修 / 家政保洁 ---
+    {
+        "match_keywords": ("electrician", "电工"),
+        "primary_domain": "trades_maintenance",
+        "nodes": [
+            EpistemicNode("elec_core", "trades_maintenance", "强电布线、配电箱空开漏保与三相电排障", 3,
+                          ["空开", "漏电保护", "漏保", "三相电", "零火线", "万用表", "摇表", "绝缘电阻", "配电箱"]),
+            EpistemicNode("elec_adj", "trades_maintenance", "基础家电供电回路排查", 2,
+                          ["压缩机", "外机主板"]),
+            EpistemicNode("elec_blind_hvac", "trades_maintenance", "冷媒抽真空保压与给排水热熔（技内隔岗）", 0,
+                          ["冷媒", "氟利昂", "抽真空", "四通阀", "ppr", "热熔", "水压打压"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_elec_1", "trades_maintenance", ["空开", "漏保", "零火线", "万用表", "配电箱"],
+                             "查跳闸先摇表测绝缘电阻，很多时候不是空开坏了而是潮湿线路轻微漏电。"),
+        ],
+    },
+    {
+        "match_keywords": ("plumber", "水管工", "水电工"),
+        "primary_domain": "trades_maintenance",
+        "nodes": [
+            EpistemicNode("plumb_core", "trades_maintenance", "PPR热熔给排水、打压试漏与管网疏通", 3,
+                          ["ppr", "热熔", "水压打压", "止回阀", "角阀", "存水弯", "地漏反味", "疏通管道"]),
+            EpistemicNode("plumb_adj", "trades_maintenance", "家装基础电路安全常识", 2,
+                          ["漏保", "空开"]),
+            EpistemicNode("plumb_blind_hvac", "trades_maintenance", "空调制冷剂循环与变频外机板维修（技内隔岗）", 0,
+                          ["冷媒", "氟利昂", "抽真空", "压缩机", "四通阀", "外机主板"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_plumb_1", "trades_maintenance", ["ppr", "热熔", "打压", "地漏", "角阀"],
+                             "改完暗管一定要打压保压半小时看掉不掉压，封完瓷砖再漏就得全砸了。"),
+        ],
+    },
+    {
+        "match_keywords": ("hvac", "空调维修", "家电维修"),
+        "primary_domain": "trades_maintenance",
+        "nodes": [
+            EpistemicNode("hvac_core", "trades_maintenance", "空调制冷剂抽真空保压、压缩机与外机板排障", 3,
+                          ["冷媒", "氟利昂", "抽真空", "压缩机", "四通阀", "外机主板", "毛细管"]),
+            EpistemicNode("hvac_adj", "trades_maintenance", "空调专线空开与万用表测阻", 2,
+                          ["空开", "万用表", "零火线"]),
+            EpistemicNode("hvac_blind_plumb", "trades_maintenance", "家装给排水热熔管网施工（技内隔岗）", 0,
+                          ["ppr", "热熔", "水压打压", "存水弯", "疏通管道"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_hvac_1", "trades_maintenance", ["冷媒", "抽真空", "压缩机", "外机主板"],
+                             "加冷媒前不先查漏点保压抽真空，充完过两天照样不制冷。"),
+        ],
+    },
+    {
+        "match_keywords": ("housekeeper", "cleaner", "家政", "保洁", "家政保洁", "月嫂"),
+        "primary_domain": "domestic_service",
+        "nodes": [
+            EpistemicNode("dom_core", "domestic_service", "分区色标深度保洁、重油烟去污与精细收纳", 3,
+                          ["石材结晶", "高温蒸汽除螨", "开荒保洁", "色标抹布", "酶解去油", "重油烟拆洗", "全屋断舍离收纳", "精细熨烫"]),
+            EpistemicNode("dom_adj", "domestic_service", "母婴居家基础照护常识", 2,
+                          ["月嫂护理", "产康催乳"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_dom_1", "domestic_service", ["开荒保洁", "去油", "色标抹布", "石材"],
+                             "做保洁最忌讳一块抹布擦全屋，厨卫和客厅必须按颜色分区防交叉污染。"),
+        ],
+    },
+    # --- 制造、商超与经营管理系：纺织工人 / 超市营业员 / 部门经理 / 个体户老板 ---
+    {
+        "match_keywords": ("textile", "纺织工人", "纺织", "挡车工"),
+        "primary_domain": "industrial_retail_ops",
+        "nodes": [
+            EpistemicNode("tex_core", "industrial_retail_ops", "纺织车间挡车操作、断头接头与坯布验疵", 3,
+                          ["经纱", "纬纱", "纱支", "织布机", "细纱机", "挡车", "断头接头", "验布", "疵点", "定型机"]),
+            EpistemicNode("tex_blind_ops", "industrial_retail_ops", "商超SKU动销与互联网OKR预算（产销隔岗）", 0,
+                          ["sku", "动销率", "okr", "kpi", "绩效校准", "hc预算"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_tex_1", "industrial_retail_ops", ["挡车", "断头", "织布机", "纱支", "疵点"],
+                             "车间里机器一响就得眼疾手快巡台，经纱断头慢接几秒布面就出疵点了。"),
+        ],
+    },
+    {
+        "match_keywords": ("cashier", "retail", "超市营业员", "营业员", "收银员"),
+        "primary_domain": "industrial_retail_ops",
+        "nodes": [
+            EpistemicNode("retail_core", "industrial_retail_ops", "商超陈列排面、临期盘点与损耗管控", 3,
+                          ["sku", "动销率", "临期盘点", "陈列排面", "损耗率", "理货补货", "客单价"]),
+            EpistemicNode("retail_adj", "industrial_retail_ops", "基础进销存与毛利概念", 2,
+                          ["进销存", "毛利率"]),
+            EpistemicNode("retail_blind_tex", "industrial_retail_ops", "纺织厂织机工艺与大厂OKR（产销隔岗）", 0,
+                          ["经纱", "纬纱", "织布机", "细纱机", "okr", "hc预算"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_retail_1", "industrial_retail_ops", ["临期", "盘点", "陈列", "损耗", "理货"],
+                             "理货最怕生鲜和奶制品没按先进先出倒架，过期一箱全算门店损耗。"),
+        ],
+    },
+    {
+        "match_keywords": ("department manager", "manager", "部门经理", "经理"),
+        "primary_domain": "industrial_retail_ops",
+        "nodes": [
+            EpistemicNode("mgr_core", "industrial_retail_ops", "团队OKR/KPI绩效校准、HC预算与跨部门拉通", 3,
+                          ["okr", "kpi", "绩效校准", "跨部门拉通", "hc预算"]),
+            EpistemicNode("mgr_adj", "industrial_retail_ops", "经营毛利与供应链协作常识", 2,
+                          ["毛利率", "客单价", "供应链账期"]),
+            EpistemicNode("mgr_blind_tex", "industrial_retail_ops", "一线纺织织机实操（产管隔岗）", 0,
+                          ["经纱", "纬纱", "挡车", "断头接头", "细纱机"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_mgr_1", "industrial_retail_ops", ["okr", "kpi", "绩效", "拉通", "hc"],
+                             "跨部门拉通最怕权责模糊，目标不拆到具体责任人最后肯定互相扯皮。"),
+        ],
+    },
+    {
+        "match_keywords": ("shop owner", "个体户", "老板", "店主", "merchant"),
+        "primary_domain": "industrial_retail_ops",
+        "nodes": [
+            EpistemicNode("owner_core", "industrial_retail_ops", "个体门店进销存、毛利翻台与现金流账期", 3,
+                          ["毛利率", "翻台率", "客单价", "进销存", "供应链账期", "损耗率", "动销率"]),
+            EpistemicNode("owner_adj", "industrial_retail_ops", "陈列理货与日常经营管理", 2,
+                          ["sku", "陈列排面", "理货补货", "临期盘点"]),
+            EpistemicNode("owner_blind_corp", "industrial_retail_ops", "大厂OKR校准与纺织机台实操（隔岗）", 0,
+                          ["okr", "hc预算", "经纱", "纬纱", "细纱机"]),
+        ],
+        "anecdotes": [
+            WorkAnecdoteCard("anec_owner_1", "industrial_retail_ops", ["毛利率", "翻台率", "进销存", "账期", "客单价"],
+                             "自己做小生意最看重现金流和账期，账面利润再好看，压货回不了款也白搭。"),
+        ],
+    },
+    # --- 演艺音乐系：歌手 ---
     {
         "match_keywords": ("singer", "musician", "vocalist", "composer", "歌手", "音乐", "唱作"),
         "primary_domain": "music_stage",
         "nodes": [
             EpistemicNode("music_core", "music_stage", "现场声乐演绎、气息控制与录音棚监棚", 3,
-                          ["唱歌", "歌手", "声乐", "高音", "气息", "耳返", "录音棚", "舞台", "演唱会", "副歌", "开嗓"]),
-            EpistemicNode("music_adj", "music_stage", "编曲审美与专辑宣发", 2,
-                          ["编曲", "混音", "旋律", "和声", "专辑", "音乐", "demo"]),
+                          ["声乐", "耳返", "录音棚", "真假音转换", "咽音", "共鸣腔", "监听"]),
+            EpistemicNode("music_adj", "music_stage", "编曲审美与混音母带协作", 2,
+                          ["编曲", "混音", "母带", "和声进行", "调音台", "分轨", "demo"]),
         ],
         "anecdotes": [
-            WorkAnecdoteCard(
-                "anec_music_1", "music_stage",
-                ["唱歌", "录音棚", "耳返", "舞台", "高音", "开嗓"],
-                "有次进棚录副歌最后一句真假音转换，制作人抠细节让我连唱了二十多遍，出棚时嗓子都快冒烟了。"
-            ),
+            WorkAnecdoteCard("anec_music_1", "music_stage", ["录音棚", "耳返", "声乐", "真假音", "咽音"],
+                             "进棚录副歌真假音转换最吃气息控制，监听耳返稍微差一点状态就找不对。"),
         ],
     },
 ]
 
 
 # ==============================================================================
-# 3. 个人认知本体图谱 (PersonalEpistemicGraph) —— 骨架 + 耳濡目染晋升 + 微卡片召回
+# 3. 个人认知本体图谱 (PersonalEpistemicGraph) —— 骨架 + 硬核术语门控 + 耳濡目染
 # ==============================================================================
 
 class PersonalEpistemicGraph:
     """
-    轻量级个人认知本体图谱（Ontology Skeleton + Vector/Lexical Grounding）：
-    1. 维护个体独有的 L0~L3 知识子树（精确区分“同行不同岗”）；
-    2. 支持【伴侣/挚友耳濡目染动态晋升 (Partner Osmosis)】：亲密关系多次聊起跨行概念后，
-       自动从 L0 盲区晋升为 L1 耳濡目染节点（“听你提过好几次 Spring 了，虽然我还是不懂代码细节”）；
-    3. 维护微型职业轶事卡片库，仅在 L3 核心专长命中时按需召回 1 条增加真人烟火气。
+    轻量级个人认知本体图谱（Ontology Skeleton + Technical Depth Gate + Partner Osmosis）：
+    1. 维护个体独有的 L0~L3 知识子树（覆盖 19+ 常见社会职业，精确区分“同行不同岗”）；
+    2. 硬核专业术语门控 + 生活常识豁免：仅出现日常身份词（如“小护士生了 8 斤男孩”）时直接归为 general_common，
+       绝不把全人类共享的生活常识误判为专业盲区；
+    3. 支持伴侣/挚友耳濡目染动态晋升 (L0 -> L1) 与微型职业直觉卡片按需召回。
     """
 
-    OSMOSIS_PROMOTION_THRESHOLD: int = 2  # 亲密伴侣/挚友提及 >= 2 次即晋升为 L1 耳濡目染
+    OSMOSIS_PROMOTION_THRESHOLD: int = 2
 
     def __init__(
         self,
@@ -280,7 +633,6 @@ class PersonalEpistemicGraph:
         self.embedding_fn = embedding_fn
         self.nodes: Dict[str, EpistemicNode] = {}
         self.anecdotes: Dict[str, WorkAnecdoteCard] = {}
-        # 曝光计数缓冲账本: term_lower -> {"count": int, "domain": str, "speaker_id": str}
         self.exposure_ledger: Dict[str, Dict[str, Any]] = {}
         self._bootstrap_from_profession(self.profession)
 
@@ -303,25 +655,41 @@ class PersonalEpistemicGraph:
                 cloned_c = WorkAnecdoteCard.from_dict(card.to_dict())
                 self.anecdotes[cloned_c.card_id] = cloned_c
         else:
-            # 通用职业兜底：映射到大域 L3
             for dom_key, kw_tuple in PROFESSION_DOMAIN_KEYWORDS.items():
                 if any(kw in prof_lower for kw in kw_tuple):
                     nid = f"prof_{dom_key}"
+                    tech_terms = SPECIALIZED_DOMAIN_META.get(dom_key, {}).get("technical_terms", ())
                     self.nodes[nid] = EpistemicNode(
                         node_id=nid,
                         domain=dom_key,
                         title=f"{profession} 本职专业领域",
                         mastery_level=3,
-                        keywords=list(SEMANTIC_CONCEPT_CLUSTERS.get(dom_key, ()))[:12],
+                        keywords=list(tech_terms)[:16],
                         source="profession",
                     )
+
+    @staticmethod
+    def _detect_technical_domains(q_lower: str) -> Dict[str, List[str]]:
+        """
+        硬核专业术语门控：仅统计真正命中各行业【technical_terms】的领域及命中词，
+        彻底排除“护士/医生/老师/警察/老板”等日常称呼引起的误报。
+        """
+        hits: Dict[str, List[str]] = {}
+        for dom_key, meta in SPECIALIZED_DOMAIN_META.items():
+            matched_terms = [
+                t for t in meta.get("technical_terms", ())
+                if t.lower() in q_lower
+            ]
+            if matched_terms:
+                hits[dom_key] = matched_terms
+        return hits
 
     def sync_from_traits_and_memories(
         self,
         traits: Sequence[Dict[str, Any]] = (),
         memories: Sequence[Any] = (),
     ) -> None:
-        """将角色的正向个人特质爱好 (approach traits) 与亲历记忆动态同步挂载为认知子树节点"""
+        """将角色的正向个人特质爱好 (approach traits) 与正向亲历记忆动态同步挂载为认知子树节点"""
         for t in traits or ():
             t_dict = t.to_dict() if hasattr(t, "to_dict") else (t if isinstance(t, dict) else None)
             if not t_dict or str(t_dict.get("action_mode", "")).lower() != "approach":
@@ -329,18 +697,19 @@ class PersonalEpistemicGraph:
             raw_entities = [str(e).strip() for e in (t_dict.get("linked_entities") or []) if str(e).strip()]
             if not raw_entities:
                 continue
-            joined = " ".join(raw_entities)
-            clusters = _detect_concept_clusters(joined)
+            joined = " ".join(raw_entities).lower()
+            tech_hits = self._detect_technical_domains(joined)
+            clusters = set(tech_hits.keys()) | (_detect_concept_clusters(joined) & set(SPECIALIZED_DOMAIN_META.keys()))
             emo_w = float(t_dict.get("emotional_weight", 0.5))
-            # 狂热爱好 (>=0.75) 解锁为 L3 业余发烧专长，普通喜好解锁为 L2 熟悉概念
             level = 3 if emo_w >= 0.75 else 2
 
             for c in clusters:
                 if c in SPECIALIZED_DOMAIN_META:
                     nid = f"passion_{c}_{raw_entities[0].lower()}"
                     if nid not in self.nodes:
-                        # 同步把该专业簇常见概念纳入发烧友认知词表（如可回收火箭发烧友懂星舰与凯斯勒现象）
-                        kw_pool = list(dict.fromkeys(raw_entities + list(SEMANTIC_CONCEPT_CLUSTERS.get(c, ()))))
+                        kw_pool = list(dict.fromkeys(
+                            raw_entities + list(SPECIALIZED_DOMAIN_META[c].get("technical_terms", ()))
+                        ))
                         self.nodes[nid] = EpistemicNode(
                             node_id=nid,
                             domain=c,
@@ -357,23 +726,21 @@ class PersonalEpistemicGraph:
             if not node or node.perspective_focus != "first_person" or node.credibility < 0.90:
                 continue
             fact_text = str(node.fact_summary or "")
-            # 拦截否定句与跨界免责声明记忆（如“并不在科室工作，也不熟悉医疗行业”、“表示自己不了解Spring框架”）
             if any(neg in fact_text for neg in NEGATION_EXPERIENCE_MARKERS):
                 continue
             ents = [str(e).strip() for e in (node.involved_entities or []) if str(e).strip()]
-            clusters = _detect_concept_clusters(f"{fact_text} {' '.join(ents)}")
-            for c in clusters:
-                if c in SPECIALIZED_DOMAIN_META:
-                    nid = f"exp_{c}_{ents[0].lower() if ents else 'mem'}"
-                    if nid not in self.nodes:
-                        self.nodes[nid] = EpistemicNode(
-                            node_id=nid,
-                            domain=c,
-                            title=f"亲历实践经验: {fact_text[:24]}",
-                            mastery_level=2,
-                            keywords=ents,
-                            source="experience",
-                        )
+            tech_hits = self._detect_technical_domains(f"{fact_text} {' '.join(ents)}".lower())
+            for c in tech_hits:
+                nid = f"exp_{c}_{ents[0].lower() if ents else 'mem'}"
+                if nid not in self.nodes:
+                    self.nodes[nid] = EpistemicNode(
+                        node_id=nid,
+                        domain=c,
+                        title=f"亲历实践经验: {fact_text[:24]}",
+                        mastery_level=2,
+                        keywords=ents or tech_hits[c][:4],
+                        source="experience",
+                    )
 
     def add_work_anecdote(self, card_id: str, domain: str, trigger_keywords: List[str], anecdote_text: str) -> None:
         self.anecdotes[card_id] = WorkAnecdoteCard(
@@ -391,11 +758,7 @@ class PersonalEpistemicGraph:
         traits: Sequence[Dict[str, Any]] = (),
         memories: Sequence[Any] = (),
     ) -> List[EpistemicNode]:
-        """
-        【伴侣/亲友耳濡目染晋升机制 (Partner Osmosis)】：
-        当高亲密对象 (intimacy >= 0.60) 聊起角色原本处于 L0 盲区的专业词汇（如程序员伴侣聊 'spring'）时，
-        累计提及达到阈值 (默认 2 次) 后，自动在角色的个人认知树上生长出 L1 (Heard-of) 耳濡目染节点！
-        """
+        """高亲密对象 (intimacy >= 0.60) 提及 L0 盲区硬核术语满 2 次，自动晋升为 L1 耳濡目染节点"""
         if intimacy < 0.60 or not (user_input or "").strip():
             return []
 
@@ -408,7 +771,6 @@ class PersonalEpistemicGraph:
 
         for term in report.detected_foreign_terms:
             t_key = term.lower().strip()
-            # 跳过已存在 L1+ 节点的词
             if any(
                 n.mastery_level >= 1 and any(k.lower() == t_key for k in n.keywords)
                 for n in self.nodes.values()
@@ -454,7 +816,6 @@ class PersonalEpistemicGraph:
         if exact_hits > 0:
             return min(1.0, 0.65 + 0.15 * (exact_hits - 1))
 
-        # 向量触角对齐（仅用于定位最接近的个人本体节点，熟练度仍由 node.mastery_level 严格裁决）
         if q_emb is not None and self.embedding_fn is not None:
             if node.embedding is None:
                 node.embedding = self.embedding_fn(f"{node.title} {' '.join(node.keywords[:10])}")
@@ -466,7 +827,7 @@ class PersonalEpistemicGraph:
         if q_tokens and n_tokens:
             overlap = len(q_tokens & n_tokens)
             lex = overlap / ((len(q_tokens) * len(n_tokens)) ** 0.5)
-            return lex if lex >= 0.30 else 0.0
+            return lex if lex >= 0.35 else 0.0
         return 0.0
 
     def _recall_best_anecdote(
@@ -498,11 +859,10 @@ class PersonalEpistemicGraph:
         memories: Sequence[Any] = (),
     ) -> EpistemicBoundaryReport:
         """
-        核心四级裁决流水线：
-        1. 同步最新个人特质与亲历记忆到本体树；
-        2. 优先匹配个人本体树中的细粒度节点（L0 同行盲区 / L1 耳濡目染 / L2 同行相邻 / L3 核心看家专长）；
-        3. 若命中 L3 专长，从微型职业轶事卡片库按需召回 1 条鲜活工作经验；
-        4. 若未命中任何已知个人节点但落在外部专业壁垒簇，裁决为跨行 L0 盲区 (out_of_domain)。
+        核心四级裁决流水线（带硬核专业术语门控，确保生活日常常识不误触发专业盲区）：
+        1. 若输入未命中任何专业壁垒的硬核术语，也未精确命中个人本体树中的专业节点 -> 直接返回 general_common；
+        2. 优先匹配个人本体树细粒度节点 (L0 同行隔岗 / L1 耳濡目染 / L2 同行相邻 / L3 核心看家专长)；
+        3. 若命中外部专业壁垒的硬核术语且不在已知知识圈内 -> 返回 L0 out_of_domain。
         """
         self.sync_from_traits_and_memories(traits=traits, memories=memories)
         known_domains = sorted({
@@ -523,15 +883,15 @@ class PersonalEpistemicGraph:
         q_emb = self.embedding_fn(clean_q) if self.embedding_fn else None
         is_achievement = any(hint in q_lower for hint in ACHIEVEMENT_SHARING_HINTS)
 
-        q_clusters = _detect_concept_clusters(q_lower)
-        input_spec = {c for c in q_clusters if c in SPECIALIZED_DOMAIN_META}
+        # 仅按【硬核专业术语】检测专业壁垒（例如“护士生了8斤男孩”无硬核医学术语 -> tech_domain_hits 为空）
+        tech_domain_hits = self._detect_technical_domains(q_lower)
+        input_spec = set(tech_domain_hits.keys())
 
-        # 1. 在个人本体树上寻找最佳对齐节点（细粒度节点优先于宏观大域）
+        # 1. 在个人本体树上寻找最佳对齐节点
         scored_nodes: List[Tuple[float, EpistemicNode]] = []
         for node in self.nodes.values():
             s = self._score_node_match(q_lower, q_tokens, q_emb, node)
-            if s >= 0.30:
-                # 显式 L0 同行隔岗盲区节点在词面精确命中时享有高优先级拦截权，防止被宏观同域吞并
+            if s >= 0.35:
                 priority_bonus = 0.08 if node.mastery_level == 0 else (0.04 if node.mastery_level == 1 else 0.0)
                 scored_nodes.append((s + priority_bonus, node))
 
@@ -543,7 +903,6 @@ class PersonalEpistemicGraph:
             dom = top_node.domain
 
             if lvl == 0:
-                # 命中显式“同行不同岗”盲区（如药剂师遇开颅手术、前端遇Spring/JVM死锁）
                 foreign = [kw for kw in top_node.keywords if kw.lower() in q_lower][:4]
                 return EpistemicBoundaryReport(
                     status="peer_blind_spot",
@@ -558,7 +917,6 @@ class PersonalEpistemicGraph:
                 )
 
             if lvl == 1:
-                # 命中 L1 耳濡目染节点（如药剂师因程序员伴侣多次提及而听过 Spring）
                 foreign = [kw for kw in top_node.keywords if kw.lower() in q_lower][:4]
                 return EpistemicBoundaryReport(
                     status="heard_of_osmosis",
@@ -573,7 +931,6 @@ class PersonalEpistemicGraph:
                     is_sharing_achievement=is_achievement,
                 )
 
-            # L2 (相邻同行) 或 L3 (核心看家专长)
             anecdote = self._recall_best_anecdote(q_lower, q_tokens, {dom}) if lvl == 3 else ""
             return EpistemicBoundaryReport(
                 status="in_domain",
@@ -587,7 +944,7 @@ class PersonalEpistemicGraph:
                 is_sharing_achievement=is_achievement,
             )
 
-        # 2. 未命中细粒度节点，回退宏观专业壁垒域裁决
+        # 2. 若没有任何硬核专业术语命中 -> 纯日常常识话题 (general_common)，不设任何专业盲区封印！
         if not input_spec:
             return EpistemicBoundaryReport(
                 status="general_common",
@@ -601,12 +958,11 @@ class PersonalEpistemicGraph:
 
         foreign_terms: List[str] = []
         for dom in sorted(unfamiliar):
-            for term in SEMANTIC_CONCEPT_CLUSTERS.get(dom, ()):
-                if len(term) >= 2 and term.lower() in q_lower and term not in foreign_terms:
+            for term in tech_domain_hits.get(dom, ()):
+                if term not in foreign_terms:
                     foreign_terms.append(term)
 
         if familiar and not unfamiliar:
-            # 属于同一宏观大域但未命中 L3 核心词 -> 归为 L2 同域相邻常识
             return EpistemicBoundaryReport(
                 status="in_domain",
                 mastery_level=2,
@@ -659,7 +1015,7 @@ class PersonalEpistemicGraph:
 
 
 # ==============================================================================
-# 4. 统一对外评估与四级差异化 Prompt 渲染门面 (兼容原调用签名)
+# 4. 统一对外评估与四级差异化 Prompt 渲染门面（含生活常识豁免铁律）
 # ==============================================================================
 
 class EpistemicDomainEvaluator:
@@ -699,7 +1055,7 @@ class EpistemicDomainEvaluator:
         profession: str,
         avatar_state: Dict[str, Any],
     ) -> str:
-        """将 L0~L3 四级裁决 + 伴侣耳濡目染 + 职业轶事卡片渲染为精准的 System Prompt 行为边界"""
+        """将 L0~L3 四级裁决 + 伴侣耳濡目染 + 职业直觉卡片渲染为精准的 System Prompt 行为边界"""
         if report.status == "general_common" or report.mastery_level < 0:
             return ""
 
@@ -711,11 +1067,11 @@ class EpistemicDomainEvaluator:
         trait_E = float(ocean.get("E", 0.5))
         is_close = intimacy >= 0.50 or rel_type in ("spouse", "confidant", "friend", "parent", "child", "sibling")
 
-        # --- L3: 核心看家专长 + 微型职业轶事卡片注入（严防逐字背诵被二次抽回记忆库）---
+        # --- L3: 核心看家专长 + 微型职业直觉卡片注入 ---
         if report.mastery_level == 3:
             anecdote_line = (
                 f"- 💼 [PERSONAL WORK INTUITION SEED (绝对严禁照抄原文句式！)]: 背景参考——({report.recalled_anecdote})。"
-                "扮演铁律：**绝对禁止**在回复中逐字复述括号里的故事或原句！仅提取其中的技术直觉（如并发锁/边界检查/配伍风险），用你自己不超 15 字的极简口语点拨对方即可。\n"
+                "扮演铁律：**绝对禁止**在回复中逐字复述括号里的故事或原句！仅提取其中的技术直觉，用你自己不超 15 字的极简口语点拨对方即可。\n"
                 if report.recalled_anecdote
                 else ""
             )
@@ -727,7 +1083,7 @@ class EpistemicDomainEvaluator:
                 f"{anecdote_line}"
             )
 
-        # --- L2: 同行业相邻常识（懂大逻辑，但不装全栈精通）---
+        # --- L2: 同行业相邻常识 ---
         if report.mastery_level == 2:
             return (
                 "### EPISTEMIC DOMAIN BOUNDARY (L2 同域相邻常识 - 懂通理不越界)\n"
@@ -736,7 +1092,7 @@ class EpistemicDomainEvaluator:
                 "Engage naturally on the high-level principles without pretending to have memorized hyper-specific details.\n"
             )
 
-        # --- L1: 伴侣/亲友耳濡目染（听说过名字，但不懂底层技术细节）---
+        # --- L1: 伴侣/亲友耳濡目染 ---
         if report.mastery_level == 1:
             terms_str = ", ".join(report.detected_foreign_terms) or report.matched_node_title
             source_hint = (
@@ -753,21 +1109,23 @@ class EpistemicDomainEvaluator:
                 f"- 👂 [L1 HEARD-OF VIA OSMOSIS (`{terms_str}`)]: As a `{profession}`, you still do NOT understand the technical mechanics "
                 f"of `{unfam_labels}`, BUT you recognize the name `{terms_str}` because you've heard it mentioned repeatedly {source_hint}!\n"
                 f"- STRICT JARGON BAN: Still NEVER use deep insider jargon ({forbidden_jargon}).\n"
-                f"- AUTHENTIC L1 EXPRESSION: Show warm recognition without faking expertise (e.g., \"又是你常提的那个 {terms_str} 呀，虽然我还是搞不懂里面怎么写的，但看你弄完替你高兴/别太累了\").\n"
+                f"- COMMON-SENSE EXEMPTION: You still possess normal adult everyday common sense—respond naturally to everyday human aspects.\n"
+                f"- AUTHENTIC L1 EXPRESSION: Show warm recognition without faking expertise (e.g., \"又是你常提的那个 {terms_str} 呀，虽然我还是搞不懂里面怎么写的，但替你高兴/别太累了\").\n"
             )
 
-        # --- L0 (分支 A): 同行不同岗盲区 (peer_blind_spot，如前端遇Spring内核、药剂师遇外科开刀) ---
+        # --- L0 (分支 A): 同行不同岗盲区 ---
         if report.status == "peer_blind_spot":
             terms_str = ", ".join(report.detected_foreign_terms) or report.matched_node_title
             return (
                 "### EPISTEMIC DOMAIN BOUNDARY (L0 同行隔岗盲区 - 严禁跨方向装懂)\n"
                 f"- ⚠️ [L0 SUB-DOMAIN BLIND SPOT ({report.matched_node_title})]: Although this shares a broad industry with `{profession}`, "
                 f"`{terms_str}` belongs to a DIFFERENT specialized track/role that you do NOT practice hands-on!\n"
+                "- COMMON-SENSE EXEMPTION: Respond naturally to everyday human/life aspects, only disclaiming the specialized sub-track mechanics.\n"
                 "- AUTHENTIC PEER HUMILITY: Explicitly draw your sub-specialty boundary like a real professional "
                 "(e.g., \"我是做药房药剂的，外科手术台上的事可不敢乱说\" or \"我平时不写这一块栈，具体细节不太熟\"), then briefly respond to their general point.\n"
             )
 
-        # --- L0 (分支 B): 完全跨行业盲区 (out_of_domain) ---
+        # --- L0 (分支 B): 完全跨行业盲区 ---
         unfam_labels = "、".join(
             SPECIALIZED_DOMAIN_META[d]["label_zh"] for d in report.unfamiliar_hit_domains if d in SPECIALIZED_DOMAIN_META
         )
@@ -805,5 +1163,7 @@ class EpistemicDomainEvaluator:
             f"- 🚫 [OUT-OF-DOMAIN BLIND SPOT ({unfam_labels})]: You are a `{profession}`, NOT an expert in `{unfam_labels}`!\n"
             f"- STRICT JARGON BAN: NEVER break character by using insider technical jargon from `{unfam_labels}` "
             f"(strictly FORBIDDEN examples: {forbidden_jargon}). Even if the underlying AI model knows these concepts, `{profession}` YOU does not!\n"
+            "- COMMON-SENSE EXEMPTION: You ONLY lack technical jargon/hands-on skills in this field—you STILL possess full everyday adult common sense "
+            "(e.g., knowing an 8-jin newborn is a big baby, overtime is exhausting, exams are stressful). NEVER pretend everyday life facts are 'too technical'!\n"
             f"- AUTHENTIC CROSS-DOMAIN RESPONSE: {reaction_guide}\n"
         )
