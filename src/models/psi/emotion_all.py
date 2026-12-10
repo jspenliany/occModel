@@ -575,8 +575,12 @@ class OCCEmotionLayer:
             else:
                 if other_desirability > 0:
                     _spark("Resentment", other_desirability * neg_mult)
-                else:
+                elif desirability >= -0.10:
+                    # 仅当讨厌的对象倒霉且【未连累自身/公众利益】时，才产生幸灾乐祸 (Gloating)
                     _spark("Gloating", abs(other_desirability))
+                else:
+                    # 若讨厌的对象干了损人不利己的坏事（如排放核废水污染海洋，desirability < -0.10），转为谴责而非幸灾乐祸
+                    _spark("Reproach", abs(other_desirability) * 0.45 * neg_mult)
 
         # 2. 行为类：他人行为 -> [靶向池]，自身行为 -> [全局池]
         if blameworthiness > 0:
