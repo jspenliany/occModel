@@ -100,7 +100,7 @@ class TraitNormalizer:
         self,
         messages: list,
         temperature: float = 0.15,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
     ) -> tuple[NodeDict, NodeDict]:
         """
         接收散落特质碎片，通过 LLM 降维标准化，最终返回用于混合存储的完整对象
@@ -115,7 +115,10 @@ class TraitNormalizer:
                 max_tokens=max_tokens,
             )
             raw_text = (response.choices[0].message.content or "").strip()
-            trait_and_memory = extract_and_parse_json(raw_text)
+            trait_and_memory = extract_and_parse_json(
+                raw_text,
+                required_keys=("extracted_traits", "extracted_memories", "has_trait", "has_memory"),
+            )
             if trait_and_memory:
                 trait_list = trait_and_memory.get("extracted_traits") or []
                 memory_list = trait_and_memory.get("extracted_memories") or []

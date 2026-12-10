@@ -810,9 +810,9 @@ class PsiAvatar:
             logger.error(f"append_new_trait message: {trait_text} no trait factory")
             return trait_text
 
-        # 在 self_lore 模式下对超长人设自动分块逐段抽取合并，彻底避免输出 JSON 超长被截断清零
+        # 在 self_lore 模式下对超长人设自动分块逐段抽取合并（<=85字/段，彻底避免单次 JSON 输出超长截断）
         segments = (
-            self._split_long_lore_segments(trait_text, max_segment_chars=120)
+            self._split_long_lore_segments(trait_text, max_segment_chars=85)
             if source_mode == "self_lore"
             else [trait_text]
         )
