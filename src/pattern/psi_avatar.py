@@ -117,6 +117,17 @@ class PsiAvatar:
 
         return "\n".join(sections)
 
+    def _format_recent_history_context(self, max_turns: int = 4) -> str:
+        """从 AvatarChatHistory 提取最近 N 轮结构化对话摘要，供 L4 统一认知评估器识别指代与反复纠缠"""
+        if not self.message_history.history:
+            return ""
+        recent_nodes = self.message_history.history[-(max_turns * 2):]
+        lines = []
+        for node in recent_nodes:
+            who = self.character_name if node.role == "assistant" else (node.speaker or "user")
+            lines.append(f"{who}: {node.content}")
+        return "\n".join(lines)
+
     def appraise_and_update(
         self,
         user_input: str,
@@ -182,12 +193,21 @@ class PsiAvatar:
             character_context += (
                 f"\n- 认知知识边界提示: 角色作为 {self.profession} 此前听亲友提过 `{epistemic_report.detected_foreign_terms}` 的名字(L1耳濡目染)，但仍不懂底层专业细节。"
             )
+        effective_context = (
+            context.strip()
+            if (context and context.strip())
+            else self._format_recent_history_context(max_turns=4)
+        )
+        logger.debug(
+            f"appraise_and_update [{self.character_name}] history_turns={len(self.message_history.history) // 2}, "
+            f"effective_context_len={len(effective_context)}"
+        )
         raw_occ_appraisal = self.appraiser.appraise(
             user_input=user_input,
             user_plans=user_plans,
             elapsed_minutes=elapsed_minutes,
             include_autonomous_meta=True,
-            context=context,
+            context=effective_context,
             character_context=character_context,
             now=now,
             temperature=temperature,
@@ -328,7 +348,10 @@ class PsiAvatar:
         2. 优先使用本轮 Mood-Congruent 召回的 Top-K 特质与记忆（防 Prompt 膨胀）；
         3. 默认组装标准 OpenAI multi-turn messages 列表（无历史时平滑兼容旧版 <context> 注入）。
         """
-        logger.debug(f"get_common_chat_payload  context: {context}  user_input: {user_input} speaker_id: {speaker_id}")
+        logger.debug(
+            f"get_common_chat_payload [{self.character_name}] history_turns={len(self.message_history.history) // 2} "
+            f"context_len={len(context or '')} user_input: {user_input} speaker_id: {speaker_id}"
+        )
         current_state = self.engine.get_current_avatar_state(speaker_id=speaker_id)
         if hasattr(self, "appraiser") and self.appraiser is not None:
             current_state["physiological_fatigue"] = round(
