@@ -78,7 +78,7 @@ class MBTIToOCCEngine:
             "A": _sample_range(char_T_F),
             "N": _sample_range(char_suffix)
         }
-
+        logger.debug(f"MBTIToOCCEngine.convert_mbti_to_ocean..mbti_str {base_mbti} .result: {ocean}")
         logger.debug('Converting MBTI to OCEAN...end')
         return ocean
 
