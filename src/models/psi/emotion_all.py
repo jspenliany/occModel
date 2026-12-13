@@ -471,7 +471,9 @@ class OCCEmotionLayer:
             # 偏执受害者(victim)把坏事痛苦转化为对外界指责；自恋派(narcissist)既内化羞耻又反向防御攻击他人
             blame_after_criticism += w_victim * raw_des * bias_cfg.victim_blame_multiplier
             blame_after_criticism += w_narcissist * raw_des * bias_cfg.narcissist_external_blame_multiplier
-            self_blame_after_bias += w_narcissist * raw_des * bias_cfg.narcissist_self_shame_multiplier
+            # 仅当非明显他人过错 (raw_blame >= -0.2) 或本身存在自责时，才触发自恋派自我羞耻内化，避免被陌生人冒犯时误触 Remorse=1.0
+            if raw_blame >= -0.2 or raw_self_blame < 0:
+                self_blame_after_bias += w_narcissist * raw_des * bias_cfg.narcissist_self_shame_multiplier
 
         filtered_appraisal["blameworthiness"] = _clamp(blame_after_criticism, -1.0, 1.0)
         filtered_appraisal["self_blameworthiness"] = _clamp(self_blame_after_bias, -1.0, 1.0)

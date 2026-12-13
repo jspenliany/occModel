@@ -80,7 +80,7 @@ SPECIALIZED_DOMAIN_META: Dict[str, Dict[str, Any]] = {
         "label_zh": "基础教育与高校学术",
         "forbidden_jargon_examples": "教学大纲课程思政、核心素养评价体系、SCI一区同行评审、国自然基金标书、开题答辩",
         "technical_terms": (
-            "教案", "备课", "公开课", "教研组", "学情分析", "分层作业", "国自然", "基金标书", "sci",
+            "教案", "备课", "公开课", "教研组", "学情分析", "分层作业", "国自然", "基金标书", "sci论文", "sci期刊",
             "同行评审", "开题答辩", "盲审", "课题组", "核心期刊", "教资考试", "评职称论文",
         ),
     },
@@ -360,14 +360,14 @@ ROLE_ONTOLOGY_ARCHETYPES: List[Dict[str, Any]] = [
         "primary_domain": "education_academia",
         "nodes": [
             EpistemicNode("prof_core", "education_academia", "科研课题申报、SCI同行评审与研究生培养", 3,
-                          ["国自然", "基金标书", "sci", "同行评审", "开题答辩", "盲审", "课题组", "核心期刊", "评职称论文"]),
+                          ["国自然", "基金标书", "sci论文", "sci期刊", "同行评审", "开题答辩", "盲审", "课题组", "核心期刊", "评职称论文"]),
             EpistemicNode("prof_adj", "education_academia", "高校课堂授课与教学大纲", 2,
                           ["备课", "教案", "学情分析"]),
             EpistemicNode("prof_blind_k12", "education_academia", "中小学班级常规与应试提分套路（教内隔岗）", 0,
                           ["教研组", "分层作业", "教资考试", "公开课"]),
         ],
         "anecdotes": [
-            WorkAnecdoteCard("anec_prof_1", "education_academia", ["国自然", "标书", "sci", "盲审", "论文"],
+            WorkAnecdoteCard("anec_prof_1", "education_academia", ["国自然", "标书", "sci论文", "sci期刊", "盲审", "论文"],
                              "审基金标书和期刊论文最看重创新逻辑自洽，凑工作量一眼就能看出来。"),
         ],
     },
@@ -380,7 +380,7 @@ ROLE_ONTOLOGY_ARCHETYPES: List[Dict[str, Any]] = [
             EpistemicNode("teacher_adj", "education_academia", "教育教学论文与职称评审", 2,
                           ["评职称论文", "核心期刊"]),
             EpistemicNode("teacher_blind_uni", "education_academia", "高校国家级科研基金与SCI盲审（教内隔岗）", 0,
-                          ["国自然", "基金标书", "sci", "同行评审", "开题答辩"]),
+                          ["国自然", "基金标书", "sci论文", "sci期刊", "同行评审", "开题答辩"]),
         ],
         "anecdotes": [
             WorkAnecdoteCard("anec_teacher_1", "education_academia", ["备课", "公开课", "学情", "分层作业"],
