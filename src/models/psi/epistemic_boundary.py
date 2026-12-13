@@ -110,6 +110,13 @@ SPECIALIZED_DOMAIN_META: Dict[str, Dict[str, Any]] = {
             "月嫂护理", "产康催乳", "精细熨烫",
         ),
     },
+    "nuclear_env": {
+        "label_zh": "核工程与海洋放射性扩散模型",
+        "forbidden_jargon_examples": "公海稀释倍数、贝克勒尔安全阈值、洋流核素扩散模型、生物富集系数定量测算",
+        "technical_terms": (
+            "核废水", "核污染", "核电站", "放射性同位素", "稀释倍数", "贝克勒尔", "核素扩散", "排海",
+        ),
+    },
 }
 
 PROFESSION_DOMAIN_KEYWORDS: Dict[str, Tuple[str, ...]] = {

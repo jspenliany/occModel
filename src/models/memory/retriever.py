@@ -98,8 +98,9 @@ SEMANTIC_CONCEPT_CLUSTERS: Dict[str, Tuple[str, ...]] = {
         "sleep", "tired", "rest", "fatigue", "exhausted",
     ),
     "country_macro": (
-        "祖国", "爱国", "国产", "国外产品", "外国产品", "俄乌", "战场", "军事",
-        "patriotism", "homeland", "foreign_products",
+        "祖国", "爱国", "国产", "国外产品", "外国产品", "外国", "国外", "日本", "核废水", "核污染", "核电站",
+        "排海", "公海", "外交", "外交部", "侵略", "侵华", "抗日", "欧美", "西方", "俄乌", "战场", "军事",
+        "patriotism", "homeland", "foreign_products", "japan", "nuclear_wastewater",
     ),
 }
 

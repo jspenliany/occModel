@@ -330,6 +330,37 @@ class LLMPromptRenderer:
 
         return dissonances
 
+    def _format_value_stance_override(self, trait_list: list) -> str:
+        """
+        当本轮召回的相关特质命中高权重价值观/意识形态 (ideology, emotional_weight >= 0.75) 时，
+        注入“立场优先于冷血理中客”约束，防止 INTJ 等理性底色在触及核心民族/价值情感时反向替对立面做冷酷科普辩护。
+        """
+        if not trait_list:
+            return ""
+        strong_ideologies = [
+            t for t in trait_list
+            if isinstance(t, dict)
+            and str(t.get("domain", "")).lower() == "ideology"
+            and float(t.get("emotional_weight", 0.0)) >= 0.75
+            and str(t.get("action_mode", "neutral")).lower() in ("approach", "avoid")
+        ]
+        if not strong_ideologies:
+            return ""
+
+        labels = []
+        for t in strong_ideologies[:3]:
+            ents = ", ".join(str(e) for e in (t.get("linked_entities") or [])[:2])
+            labels.append(f"`{ents}` ({t.get('action_mode')}, weight={t.get('emotional_weight')})")
+        summary = "; ".join(labels)
+        return (
+            "### VALUE-DRIVEN STANCE OVERRIDE (核心价值观/立场情感优先 - 严禁装冷血理中客)\n"
+            f"- 🔥 This topic directly touches your deeply held core ideology/values [{summary}].\n"
+            "- HUMAN BIAS RULE: Even if you are normally analytical or rational, real humans do NOT play a cold, detached "
+            "'neutral textbook debunker' when their own core values or moral stance are provoked! "
+            "Do NOT argue against your own stance with detached technical excuses to defend the side you oppose. "
+            "Express your authentic gut reaction, clear personal stance, and everyday human feelings consistent with the values listed above.\n"
+        )
+
     def _format_cognitive_dissonance_section(self, trait_list: list) -> str:
         dissonances = self.extract_cognitive_dissonances(trait_list)
         if not dissonances:
@@ -601,10 +632,12 @@ class LLMPromptRenderer:
         # get traits & cognitive dissonance (保留上游检索器的直接+间接相关性排序，不再按 mention_count 强行重排)
         trait_str = "None (No specific personal traits triggered by the current topic)"
         dissonance_section = ""
+        value_stance_section = ""
         if trait_list:
             logger.debug(f"trait_list (relevant hits)...size = {len(trait_list)}")
             trait_str = "\n".join([self._format_trait_intensity(t) for t in trait_list])
             dissonance_section = self._format_cognitive_dissonance_section(trait_list)
+            value_stance_section = self._format_value_stance_override(trait_list)
             logger.debug(f"Interpreting trait list: {trait_str}")
         # get memory (仅渲染与本轮直接/间接相关的记忆)
         memory_str = "None (No past memories triggered by the current topic)"
@@ -629,7 +662,7 @@ Background Core Lore: {core_lore}
 {epistemic_section}
 ### HARD-WIRED PERSONALITY TRAITS & BIOLOGICAL LIMITS
 {trait_str}
-{dissonance_section}### EPISODIC & SEMANTIC MEMORY BANK (核心事实与经历记忆库)
+{value_stance_section}{dissonance_section}### EPISODIC & SEMANTIC MEMORY BANK (核心事实与经历记忆库)
 {memory_str}
 
 ### INTERLOCUTOR & RELATIONAL CONTEXT (当前对话者与社会关系契约)
