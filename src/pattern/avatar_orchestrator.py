@@ -309,7 +309,7 @@ class AvatarOrchestrator:
         self._pending_futures.append(fut)
         return fut
 
-    def wait_for_consolidation(self, timeout: float | None = 10.0) -> None:
+    def wait_for_consolidation(self, timeout: float | None = 30.0) -> None:
         """等待所有在途异步巩固任务完成（供单元测试或优雅停机调用）"""
         for fut in list(self._pending_futures):
             try:
@@ -336,8 +336,12 @@ class AvatarOrchestrator:
         logger.debug(f"Successfully appended {key} to trait text: {trait_text}")
         return {}
 
-    def save_all_avatars(self):
+    def save_all_avatars(self, wait_consolidation: bool = True):
         """批量将所有注册的虚拟人状态持久化到本地磁盘"""
+        if wait_consolidation and self._pending_futures:
+            logger.info(f"Waiting for {len(self._pending_futures)} pending consolidation tasks before saving...")
+            self.wait_for_consolidation()
+
         for key, avatar in self.avatars.items():
             try:
                 archive_data = avatar.export_avatar_state()
