@@ -10,6 +10,11 @@ SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 def _now_shanghai() -> datetime:
     return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
 
+def _ensure_shanghai_tz(dt: datetime) -> datetime:
+    """统一归一化为 Asia/Shanghai 时区感知对象，防止 naive/aware 相减抛出 TypeError"""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=SHANGHAI_TZ)
+    return dt.astimezone(SHANGHAI_TZ)
 
 class MoodLayer:
     """
@@ -38,7 +43,8 @@ class MoodLayer:
         self.decay_rate = state_cfg.decay_rate
         self.valence_half_life_minutes: float = 240.0
         self.arousal_half_life_minutes: float = 90.0
-        self.last_updated_at: datetime = initial_time or _now_shanghai()
+        self.belief_step_minutes: float = 30.0  # 每 30 分钟物理时间等价于 1 个标准信念/困境配置步长
+        self.last_updated_at: datetime = _ensure_shanghai_tz(initial_time) if initial_time else _now_shanghai()
 
         # === 🌟 核心升级：信念与放弃系统 ===
         self.competence = state_cfg.default_competence  # 必胜信念核心（内在成就感满足度）
@@ -54,10 +60,13 @@ class MoodLayer:
     ):
         """
         主时钟 Tick：
-        1. 基于真实物理时间差 Δt 执行指数向基线回归（若未显式传入 Δt，则按 now - last_updated_at 计算）；
-        2. 计算中期信念的沉淀/消耗，以及无信念者在困境中的放弃速度。
+        1. 基于真实物理时间差 Δt 执行 Valence/Arousal 指数向基线回归；
+        2. 按同一物理时间标尺 (time_scale = Δt / belief_step_minutes) 推进信念沉淀、护盾消耗、困境雪崩与恢复，
+           彻底消除高频对话刷步长或长时间静默只结算一次的失真。
         """
-        current_dt = now or _now_shanghai()
+        self.last_updated_at = _ensure_shanghai_tz(self.last_updated_at)
+        current_dt = _ensure_shanghai_tz(now) if now is not None else _now_shanghai()
+
         if elapsed_minutes is not None:
             minutes = max(0.0, float(elapsed_minutes))
             current_dt = self.last_updated_at + timedelta(minutes=minutes)
@@ -65,11 +74,19 @@ class MoodLayer:
             minutes = max(0.0, (current_dt - self.last_updated_at).total_seconds() / 60.0)
         self.last_updated_at = current_dt
 
-        if minutes > 0.0:
-            v_factor = 0.5 ** (minutes / max(1.0, self.valence_half_life_minutes))
-            a_factor = 0.5 ** (minutes / max(1.0, self.arousal_half_life_minutes))
-            self.valence = self.baseline_valence + (self.valence - self.baseline_valence) * v_factor
-            self.arousal = self.baseline_arousal + (self.arousal - self.baseline_arousal) * a_factor
+        # 若无物理时间流逝（如同一秒内连发），不推进任何衰减或状态漂移
+        if minutes <= 0.0:
+            return
+
+        # 1. 心境 (Valence, Arousal) 按半衰期指数回归基线
+        v_factor = 0.5 ** (minutes / max(1.0, self.valence_half_life_minutes))
+        a_factor = 0.5 ** (minutes / max(1.0, self.arousal_half_life_minutes))
+        self.valence = self.baseline_valence + (self.valence - self.baseline_valence) * v_factor
+        self.arousal = self.baseline_arousal + (self.arousal - self.baseline_arousal) * a_factor
+
+        # 2. 计算物理时间缩放系数（默认 30 分钟 = 1.0 标准配置步长）
+        step_unit = max(1.0, float(getattr(self, "belief_step_minutes", 30.0)))
+        time_scale = minutes / step_unit
 
         state_cfg = self.config.psychological_state
         hope_cfg = state_cfg.hope_precipitation
@@ -77,30 +94,38 @@ class MoodLayer:
         col_cfg = state_cfg.despair_collapse
         rec_cfg = state_cfg.recovery
 
-        # 信念沉淀机制
+        # 3. 信念沉淀与护盾充放电（按物理时间等比缩放）
         if current_hope > hope_cfg.trigger_threshold:
-            self.competence = min(1.0, self.competence + hope_cfg.competence_gain)
-            self.faith_shield = min(hope_cfg.max_faith_shield, self.faith_shield + current_hope * hope_cfg.faith_shield_multiplier)
+            self.competence = min(1.0, self.competence + hope_cfg.competence_gain * time_scale)
+            self.faith_shield = min(
+                hope_cfg.max_faith_shield,
+                self.faith_shield + current_hope * hope_cfg.faith_shield_multiplier * time_scale,
+            )
         else:
-            self.faith_shield = max(0.0, self.faith_shield - hope_cfg.faith_shield_decay)
+            self.faith_shield = max(0.0, self.faith_shield - hope_cfg.faith_shield_decay * time_scale)
 
-        # 🌟 核心机制：有信念 vs 无信念在困境中的分化
+        # 4. 有信念 vs 无信念在困境中的分化（按物理时间等比缩放）
         if in_hardship:
             has_active_shield = self.faith_shield > res_cfg.min_faith_shield_active
-            has_inner_confidence = self.competence > res_cfg.min_competence_active and self.valence > res_cfg.min_valence_active
-            # 只有当坚韧护盾尚存(>0.1)，或者内心极度自信且目前心情还没彻底绝望时，才能坚持
+            has_inner_confidence = (
+                self.competence > res_cfg.min_competence_active
+                and self.valence > res_cfg.min_valence_active
+            )
             if has_active_shield or has_inner_confidence:
-                # 【有信念/有护盾】：在困境中，放弃意愿被强力压制
-                self.giving_up_rate = max(0.0, self.giving_up_rate - res_cfg.giving_up_suppression)
-                self.valence = max(res_cfg.valence_floor_protected, self.valence)  # 锁住心情低谷
+                # 【有信念/有护盾】：压制放弃意愿并锁住心情低谷
+                self.giving_up_rate = max(0.0, self.giving_up_rate - res_cfg.giving_up_suppression * time_scale)
+                self.valence = max(res_cfg.valence_floor_protected, self.valence)
             else:
-                # 【没有信念/护盾耗尽且心情绝望】：放弃意愿开始狂飙，信心也随之雪崩
-                self.giving_up_rate = min(1.0, self.giving_up_rate + col_cfg.giving_up_avalanche)
-                self.competence = max(0.0, self.competence - col_cfg.competence_drain)  # 信心发生雪崩
-                self.valence = max(col_cfg.valence_floor_unprotected, self.valence - col_cfg.valence_drain)  # 心情疯狂下坠
+                # 【无信念/护盾耗尽且心情绝望】：放弃意愿随困境持续时长雪崩
+                self.giving_up_rate = min(1.0, self.giving_up_rate + col_cfg.giving_up_avalanche * time_scale)
+                self.competence = max(0.0, self.competence - col_cfg.competence_drain * time_scale)
+                self.valence = max(
+                    col_cfg.valence_floor_unprotected,
+                    self.valence - col_cfg.valence_drain * time_scale,
+                )
         else:
-            # 退出困境后，放弃意愿缓慢平复
-            self.giving_up_rate = max(0.0, self.giving_up_rate - rec_cfg.giving_up_recovery)
+            # 退出困境后，放弃意愿随物理时间自然平复
+            self.giving_up_rate = max(0.0, self.giving_up_rate - rec_cfg.giving_up_recovery * time_scale)
 
     def apply_physiological_impact(self, delta_v: float, delta_a: float):
         """外部直接打击：由于信念护盾的存在，可以拦截伤害"""
@@ -170,6 +195,7 @@ class MoodLayer:
             "competence": self.competence,
             "faith_shield": self.faith_shield,
             "giving_up_rate": self.giving_up_rate,
+            "belief_step_minutes": self.belief_step_minutes,
         }
 
     @classmethod
@@ -191,6 +217,7 @@ class MoodLayer:
         # 2. 初始化时间衰减默认字段（兼容旧存档）
         instance.valence_half_life_minutes = 240.0
         instance.arousal_half_life_minutes = 90.0
+        instance.belief_step_minutes = 30.0
         instance.last_updated_at = _now_shanghai()
 
         # 3. 还原心境数值状态（跳过已单独处理的 config 键，避免被覆盖为原始 dict）
