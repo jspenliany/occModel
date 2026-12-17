@@ -19,6 +19,7 @@ from src.models.psi.epistemic_boundary import EpistemicDomainEvaluator, Personal
 from src.models.psi.occ_modulator import DynamicOCCModulator
 from src.utils.util_json import get_now_time_iso
 import copy
+import threading
 
 
 class PsiAvatar:
@@ -64,6 +65,7 @@ class PsiAvatar:
         self.last_appraisal_result: dict = {}
         self._turns_since_consolidation: int = 0
         self.max_core_memories: int = 200
+        self._state_lock = threading.RLock()  #保护 trait_list / core_memories / epistemic_graph 并发读写
 
     def attach_llm_client(self, llm_client, model_name: str | None = None) -> None:
         """为内置统一认知评估器挂载 LLM 客户端，避免降级为纯关键词规则或双脑分裂"""
@@ -325,13 +327,14 @@ class PsiAvatar:
         rel_intimacy = float(
             self.engine.p_layer.config.social_graph.get_relation(speaker_id, auto_create=False).effective_intimacy
         )
-        promoted_nodes = self.epistemic_graph.record_partner_exposure(
-            user_input=user_input,
-            speaker_id=speaker_id,
-            intimacy=rel_intimacy,
-            traits=self.trait_list,
-            memories=self.core_memories,
-        )
+        with self._state_lock:
+            promoted_nodes = self.epistemic_graph.record_partner_exposure(
+                user_input=user_input,
+                speaker_id=speaker_id,
+                intimacy=rel_intimacy,
+                traits=list(self.trait_list),
+                memories=list(self.core_memories),
+            )
         for pnode in promoted_nodes:
             logger.info(f"🌱 [认知耳濡目染晋升] {self.character_name} 从亲友 {speaker_id} 处习得 L1 概念节点: {pnode.title}")
 
@@ -362,35 +365,38 @@ class PsiAvatar:
             agenda_block = ""
 
         # 严格按当前 user_input 动态检索【直接相关(关键词/实体) + 间接相关(语义簇/向量)】的特质与记忆（拒绝无条件硬塞前8条）
-        active_traits = (
-            [item["trait"] for item in self.retriever.retrieve_traits(query=user_input, traits=self.trait_list, top_k=6)]
-            if self.trait_list
-            else []
-        )
-        active_memories = (
-            [
-                item["memory"]
-                for item in self.retriever.retrieve_memories(
-                    query=user_input,
-                    memories=self.core_memories,
-                    current_valence=self.engine.m_layer.valence,
-                    speaker_id=speaker_id,
-                    top_k=5,
-                )
-            ]
-            if self.core_memories
-            else []
-        )
-        self.last_retrieved_traits = active_traits
-        self.last_retrieved_memories = active_memories
+        with self._state_lock:
+            traits_snapshot = list(self.trait_list)
+            memories_snapshot = list(self.core_memories)
+            active_traits = (
+                [item["trait"] for item in self.retriever.retrieve_traits(query=user_input, traits=traits_snapshot, top_k=6)]
+                if traits_snapshot
+                else []
+            )
+            active_memories = (
+                [
+                    item["memory"]
+                    for item in self.retriever.retrieve_memories(
+                        query=user_input,
+                        memories=memories_snapshot,
+                        current_valence=self.engine.m_layer.valence,
+                        speaker_id=speaker_id,
+                        top_k=5,
+                    )
+                ]
+                if memories_snapshot
+                else []
+            )
+            self.last_retrieved_traits = active_traits
+            self.last_retrieved_memories = active_memories
 
-        epistemic_report = EpistemicDomainEvaluator.evaluate(
-            user_input=user_input,
-            profession=self.profession,
-            traits=self.trait_list,
-            memories=self.core_memories,
-            epistemic_graph=self.epistemic_graph,
-        )
+            epistemic_report = EpistemicDomainEvaluator.evaluate(
+                user_input=user_input,
+                profession=self.profession,
+                traits=traits_snapshot,
+                memories=memories_snapshot,
+                epistemic_graph=self.epistemic_graph,
+            )
         epistemic_directive = EpistemicDomainEvaluator.render_prompt_directive(
             report=epistemic_report,
             profession=self.profession,
@@ -445,140 +451,140 @@ class PsiAvatar:
         self.engine.p_layer.config.social_graph.register_relation(profile)
 
     def update_trait(self, trait_data: list, update_time: str) -> str:
+        with self._state_lock:
+            if not trait_data:
+                return "no_trait_found"
 
-        if not trait_data:
-            return "no_trait_found"
+            # 1：统一将输入转化为列表，支持单节点和多节点的遍历
+            chunks_to_process = trait_data if isinstance(trait_data, list) else [trait_data]
+            # 2. 建立现有特质的复合主键索引
+            trait_map = {}
+            for t in self.trait_list:
+                t_domain = t.get("domain")
+                t_tags = t.get("topic_tags") or ["general"]
+                t_entities = t.get("linked_entities") or ["unspecified"]
+                for tag in t_tags:
+                    for entity in t_entities:
+                        trait_map[f"{t_domain}:{tag}:{entity}"] = t
 
-        # 1：统一将输入转化为列表，支持单节点和多节点的遍历
-        chunks_to_process = trait_data if isinstance(trait_data, list) else [trait_data]
-        # 2. 建立现有特质的复合主键索引
-        trait_map = {}
-        for t in self.trait_list:
-            t_domain = t.get("domain")
-            t_tags = t.get("topic_tags") or ["general"]
-            t_entities = t.get("linked_entities") or ["unspecified"]
-            for tag in t_tags:
-                for entity in t_entities:
-                    trait_map[f"{t_domain}:{tag}:{entity}"] = t
+            # 2. 按 chunk 粒度去重合并（每个 chunk 至多克隆 1 次、已有对象至多计数 +1 次）
+            for target_chunk in chunks_to_process:
+                if not isinstance(target_chunk, dict):
+                    continue
+                domain = target_chunk.get("domain")
+                tags = target_chunk.get("topic_tags") or ["general"]
+                entities = target_chunk.get("linked_entities") or ["unspecified"]
+                composite_keys = [f"{domain}:{tag}:{entity}" for tag in tags for entity in entities]
 
-        # 2. 按 chunk 粒度去重合并（每个 chunk 至多克隆 1 次、已有对象至多计数 +1 次）
-        for target_chunk in chunks_to_process:
-            if not isinstance(target_chunk, dict):
-                continue
-            domain = target_chunk.get("domain")
-            tags = target_chunk.get("topic_tags") or ["general"]
-            entities = target_chunk.get("linked_entities") or ["unspecified"]
-            composite_keys = [f"{domain}:{tag}:{entity}" for tag in tags for entity in entities]
+                # 查找是否已命中历史特质对象（按对象内存 id 去重）
+                matched_objects = {}
+                for k in composite_keys:
+                    if k in trait_map:
+                        obj = trait_map[k]
+                        matched_objects[id(obj)] = obj
 
-            # 查找是否已命中历史特质对象（按对象内存 id 去重）
-            matched_objects = {}
-            for k in composite_keys:
-                if k in trait_map:
-                    obj = trait_map[k]
-                    matched_objects[id(obj)] = obj
+                if matched_objects:
+                    for existing_trait in matched_objects.values():
+                        logger.info(f"🔄 重复特质触发合并结算. Domain: {domain}, Entities: {entities}")
+                        old_mode = existing_trait.get("action_mode", "neutral")
+                        old_weight = float(existing_trait.get("emotional_weight", 0.1))
+                        new_mode = target_chunk.get("action_mode", "neutral")
+                        new_weight = float(target_chunk.get("emotional_weight", 0.1))
 
-            if matched_objects:
-                for existing_trait in matched_objects.values():
-                    logger.info(f"🔄 重复特质触发合并结算. Domain: {domain}, Entities: {entities}")
-                    old_mode = existing_trait.get("action_mode", "neutral")
-                    old_weight = float(existing_trait.get("emotional_weight", 0.1))
-                    new_mode = target_chunk.get("action_mode", "neutral")
-                    new_weight = float(target_chunk.get("emotional_weight", 0.1))
+                        # 初始化或还原双极态度权重账本（兼容旧存档）
+                        sw = existing_trait.setdefault(
+                            "stance_weights",
+                            {"approach": 0.0, "avoid": 0.0, "neutral": 0.0},
+                        )
+                        sw[old_mode] = max(float(sw.get(old_mode, 0.0)), old_weight)
 
-                    # 初始化或还原双极态度权重账本（兼容旧存档）
-                    sw = existing_trait.setdefault(
-                        "stance_weights",
-                        {"approach": 0.0, "avoid": 0.0, "neutral": 0.0},
-                    )
-                    sw[old_mode] = max(float(sw.get(old_mode, 0.0)), old_weight)
-
-                    if new_mode == old_mode:
-                        # 同向强化：主态度巩固，若存在反向执念仅极其缓慢地消磨 (-0.05)，保留人性余波
-                        sw[new_mode] = round(max(float(sw.get(new_mode, 0.0)), new_weight), 3)
-                        opp_pole = "avoid" if new_mode == "approach" else ("approach" if new_mode == "avoid" else None)
-                        if opp_pole and sw.get(opp_pole, 0.0) > 0.0:
-                            sw[opp_pole] = round(max(0.0, float(sw[opp_pole]) - 0.05), 3)
-                    else:
-                        # 反向态度碰撞：拒绝失忆式直接抹除，记录双极拉扯（Ambivalence）
-                        sw[new_mode] = round(max(float(sw.get(new_mode, 0.0)), new_weight), 3)
-                        w_app = float(sw.get("approach", 0.0))
-                        w_avo = float(sw.get("avoid", 0.0))
-
-                        if w_app >= 0.40 and w_avo >= 0.40:
-                            # 双方均具备显著情感分量 -> 激活同域矛盾共存态（口嫌体正直/爱恨交织）
-                            primary_mode = new_mode if new_weight >= old_weight else old_mode
-                            secondary_mode = "avoid" if primary_mode == "approach" else "approach"
-                            existing_trait["action_mode"] = primary_mode
-                            existing_trait["opposing_mode"] = secondary_mode
-                            existing_trait["opposing_weight"] = round(sw[secondary_mode], 3)
-                            existing_trait["is_ambivalent"] = True
-                            existing_trait["dissonance_score"] = round(
-                                (min(w_app, w_avo) / max(w_app, w_avo, 1e-6)) * ((w_app + w_avo) / 2.0), 3
-                            )
-                            logger.warning(
-                                f"⚡ [内心矛盾共存激活] 虚拟人对 {entities} 陷入态度拉扯! "
-                                f"Primary={primary_mode}({sw[primary_mode]:.2f}) vs Shadow={secondary_mode}({sw[secondary_mode]:.2f})"
-                            )
+                        if new_mode == old_mode:
+                            # 同向强化：主态度巩固，若存在反向执念仅极其缓慢地消磨 (-0.05)，保留人性余波
+                            sw[new_mode] = round(max(float(sw.get(new_mode, 0.0)), new_weight), 3)
+                            opp_pole = "avoid" if new_mode == "approach" else ("approach" if new_mode == "avoid" else None)
+                            if opp_pole and sw.get(opp_pole, 0.0) > 0.0:
+                                sw[opp_pole] = round(max(0.0, float(sw[opp_pole]) - 0.05), 3)
                         else:
-                            # 旧态度原本较浅 (<0.40)，完成正常观念演进迭代
-                            logger.warning(
-                                f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
-                                f"Before: {old_mode} -> After: {new_mode}"
-                            )
-                            existing_trait["action_mode"] = new_mode
+                            # 反向态度碰撞：拒绝失忆式直接抹除，记录双极拉扯（Ambivalence）
+                            sw[new_mode] = round(max(float(sw.get(new_mode, 0.0)), new_weight), 3)
+                            w_app = float(sw.get("approach", 0.0))
+                            w_avo = float(sw.get("avoid", 0.0))
+
+                            if w_app >= 0.40 and w_avo >= 0.40:
+                                # 双方均具备显著情感分量 -> 激活同域矛盾共存态（口嫌体正直/爱恨交织）
+                                primary_mode = new_mode if new_weight >= old_weight else old_mode
+                                secondary_mode = "avoid" if primary_mode == "approach" else "approach"
+                                existing_trait["action_mode"] = primary_mode
+                                existing_trait["opposing_mode"] = secondary_mode
+                                existing_trait["opposing_weight"] = round(sw[secondary_mode], 3)
+                                existing_trait["is_ambivalent"] = True
+                                existing_trait["dissonance_score"] = round(
+                                    (min(w_app, w_avo) / max(w_app, w_avo, 1e-6)) * ((w_app + w_avo) / 2.0), 3
+                                )
+                                logger.warning(
+                                    f"⚡ [内心矛盾共存激活] 虚拟人对 {entities} 陷入态度拉扯! "
+                                    f"Primary={primary_mode}({sw[primary_mode]:.2f}) vs Shadow={secondary_mode}({sw[secondary_mode]:.2f})"
+                                )
+                            else:
+                                # 旧态度原本较浅 (<0.40)，完成正常观念演进迭代
+                                logger.warning(
+                                    f"⚠️ [特质异变激活] 虚拟人对 {entities} 的态度发生实质性演进! "
+                                    f"Before: {old_mode} -> After: {new_mode}"
+                                )
+                                existing_trait["action_mode"] = new_mode
+                                existing_trait["is_ambivalent"] = False
+                                existing_trait.pop("opposing_mode", None)
+                                existing_trait.pop("opposing_weight", None)
+
+                        # 重新校验同向衰减后是否仍处于矛盾共存态
+                        w_app_now = float(sw.get("approach", 0.0))
+                        w_avo_now = float(sw.get("avoid", 0.0))
+                        if w_app_now < 0.35 or w_avo_now < 0.35:
                             existing_trait["is_ambivalent"] = False
                             existing_trait.pop("opposing_mode", None)
                             existing_trait.pop("opposing_weight", None)
 
-                    # 重新校验同向衰减后是否仍处于矛盾共存态
-                    w_app_now = float(sw.get("approach", 0.0))
-                    w_avo_now = float(sw.get("avoid", 0.0))
-                    if w_app_now < 0.35 or w_avo_now < 0.35:
-                        existing_trait["is_ambivalent"] = False
-                        existing_trait.pop("opposing_mode", None)
-                        existing_trait.pop("opposing_weight", None)
+                        existing_trait["emotional_weight"] = max(old_weight, new_weight)
+                        existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
+                        existing_trait["last_updated"] = update_time
+                        existing_trait["occ_sensitivity"] = build_default_occ_sensitivity(
+                            existing_trait.get("domain", domain),
+                            existing_trait.get("action_mode", "neutral"),
+                        )
 
-                    existing_trait["emotional_weight"] = max(old_weight, new_weight)
-                    existing_trait["mention_count"] = existing_trait.get("mention_count", 1) + 1
-                    existing_trait["last_updated"] = update_time
-                    existing_trait["occ_sensitivity"] = build_default_occ_sensitivity(
-                        existing_trait.get("domain", domain),
-                        existing_trait.get("action_mode", "neutral"),
+                    # 将未覆盖的新组合键关联到首个命中的已有对象
+                    primary_obj = next(iter(matched_objects.values()))
+                    for k in composite_keys:
+                        trait_map.setdefault(k, primary_obj)
+                else:
+                    logger.info(f"✨ 发现全新独立特质资产. Keys: {composite_keys}")
+                    chunk_copy = copy.deepcopy(target_chunk)
+                    init_mode = chunk_copy.get("action_mode", "neutral")
+                    init_weight = float(chunk_copy.get("emotional_weight", 0.1))
+                    chunk_copy["stance_weights"] = {
+                        "approach": init_weight if init_mode == "approach" else 0.0,
+                        "avoid": init_weight if init_mode == "avoid" else 0.0,
+                        "neutral": init_weight if init_mode == "neutral" else 0.0,
+                    }
+                    chunk_copy["is_ambivalent"] = False
+                    chunk_copy["mention_count"] = 1
+                    chunk_copy["last_updated"] = update_time
+                    chunk_copy.setdefault(
+                        "occ_sensitivity",
+                        build_default_occ_sensitivity(chunk_copy.get("domain", "preference"), init_mode),
                     )
+                    for k in composite_keys:
+                        trait_map[k] = chunk_copy
 
-                # 将未覆盖的新组合键关联到首个命中的已有对象
-                primary_obj = next(iter(matched_objects.values()))
-                for k in composite_keys:
-                    trait_map.setdefault(k, primary_obj)
-            else:
-                logger.info(f"✨ 发现全新独立特质资产. Keys: {composite_keys}")
-                chunk_copy = copy.deepcopy(target_chunk)
-                init_mode = chunk_copy.get("action_mode", "neutral")
-                init_weight = float(chunk_copy.get("emotional_weight", 0.1))
-                chunk_copy["stance_weights"] = {
-                    "approach": init_weight if init_mode == "approach" else 0.0,
-                    "avoid": init_weight if init_mode == "avoid" else 0.0,
-                    "neutral": init_weight if init_mode == "neutral" else 0.0,
-                }
-                chunk_copy["is_ambivalent"] = False
-                chunk_copy["mention_count"] = 1
-                chunk_copy["last_updated"] = update_time
-                chunk_copy.setdefault(
-                    "occ_sensitivity",
-                    build_default_occ_sensitivity(chunk_copy.get("domain", "preference"), init_mode),
-                )
-                for k in composite_keys:
-                    trait_map[k] = chunk_copy
+            # 3. 按对象唯一性（id）重组回 self.trait_list
+            seen_ids = set()
+            unique_traits = []
+            for trait in trait_map.values():
+                if id(trait) not in seen_ids:
+                    seen_ids.add(id(trait))
+                    unique_traits.append(trait)
 
-        # 3. 按对象唯一性（id）重组回 self.trait_list
-        seen_ids = set()
-        unique_traits = []
-        for trait in trait_map.values():
-            if id(trait) not in seen_ids:
-                seen_ids.add(id(trait))
-                unique_traits.append(trait)
-
-        self.trait_list = unique_traits
+            self.trait_list = unique_traits
         logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
         return "new_trait_found"
 
@@ -600,103 +606,104 @@ class PsiAvatar:
         将双轨提取出的精细化记忆节点进行去重合并、可信度升级（如传闻被亲历证实）、
         自动锚定当前情绪快照与说话人，并在超限时按遗忘曲线修剪低显著度琐事。
         """
-        if not memory_data:
-            return "no_memory_found"
+        with self._state_lock:
+            if not memory_data:
+                return "no_memory_found"
 
-        chunks_to_process = memory_data if isinstance(memory_data, list) else [memory_data]
-        has_new = False
+            chunks_to_process = memory_data if isinstance(memory_data, list) else [memory_data]
+            has_new = False
 
-        ctx = emotion_context or {}
-        ctx_valence = float(ctx.get("emotional_valence", self.engine.m_layer.valence))
-        ctx_arousal = max(0.0, min(1.0, abs(float(ctx.get("emotional_arousal", self.engine.m_layer.arousal)))))
-        ctx_dom_emos = dict(ctx.get("dominant_emotions") or {})
-        ctx_speaker = str(ctx.get("speaker_id") or "").strip()
-        max_emo = max((float(v) for v in ctx_dom_emos.values()), default=0.0)
-        init_salience = round(max(0.4, min(1.0, 0.4 + 0.5 * max_emo)), 3)
+            ctx = emotion_context or {}
+            ctx_valence = float(ctx.get("emotional_valence", self.engine.m_layer.valence))
+            ctx_arousal = max(0.0, min(1.0, abs(float(ctx.get("emotional_arousal", self.engine.m_layer.arousal)))))
+            ctx_dom_emos = dict(ctx.get("dominant_emotions") or {})
+            ctx_speaker = str(ctx.get("speaker_id") or "").strip()
+            max_emo = max((float(v) for v in ctx_dom_emos.values()), default=0.0)
+            init_salience = round(max(0.4, min(1.0, 0.4 + 0.5 * max_emo)), 3)
 
-        for chunk in chunks_to_process:
-            if not isinstance(chunk, dict):
-                continue
+            for chunk in chunks_to_process:
+                if not isinstance(chunk, dict):
+                    continue
 
-            fact = chunk.get("fact_summary", "").strip()
-            if not fact:
-                continue
+                fact = chunk.get("fact_summary", "").strip()
+                if not fact:
+                    continue
 
-            mem_type = chunk.get("memory_type", "episodic_experiential")
-            credibility = float(chunk.get("credibility", 0.8))
-            perspective = chunk.get("perspective_focus", "first_person")
-            entities = [str(e).lower() for e in chunk.get("involved_entities", [])]
-            time_ind = chunk.get("time_indicator", "past")
-            speakers = [str(s) for s in (chunk.get("involved_speakers") or []) if str(s).strip()]
-            if ctx_speaker and ctx_speaker != "unknown_stranger" and ctx_speaker not in speakers:
-                speakers.append(ctx_speaker)
+                mem_type = chunk.get("memory_type", "episodic_experiential")
+                credibility = float(chunk.get("credibility", 0.8))
+                perspective = chunk.get("perspective_focus", "first_person")
+                entities = [str(e).lower() for e in chunk.get("involved_entities", [])]
+                time_ind = chunk.get("time_indicator", "past")
+                speakers = [str(s) for s in (chunk.get("involved_speakers") or []) if str(s).strip()]
+                if ctx_speaker and ctx_speaker != "unknown_stranger" and ctx_speaker not in speakers:
+                    speakers.append(ctx_speaker)
 
-            # 🌟 1. 基于【记忆本体类型 + 核心实体集合 + 事实文本】构建去重检索
-            matched_mem = None
-            new_entity_set = set(entities)
+                # 🌟 1. 基于【记忆本体类型 + 核心实体集合 + 事实文本】构建去重检索
+                matched_mem = None
+                new_entity_set = set(entities)
 
-            for existing in self.core_memories:
-                ex_dict = asdict(existing) if hasattr(existing, "__dataclass_fields__") else existing
-                ex_fact = ex_dict.get("fact_summary", "")
-                ex_entities = set(ex_dict.get("involved_entities", []))
+                for existing in self.core_memories:
+                    ex_dict = asdict(existing) if hasattr(existing, "__dataclass_fields__") else existing
+                    ex_fact = ex_dict.get("fact_summary", "")
+                    ex_entities = set(ex_dict.get("involved_entities", []))
 
-                is_same_fact = (ex_fact == fact) or (
-                    new_entity_set and new_entity_set == ex_entities and (fact in ex_fact or ex_fact in fact)
-                )
-                if is_same_fact:
-                    matched_mem = existing
-                    break
-
-            if matched_mem is not None:
-                if credibility > matched_mem.credibility:
-                    logger.info(
-                        f"📈 [记忆可信度升级] '{fact}' 可信度从 {matched_mem.credibility} 提升至 {credibility} ({mem_type})"
+                    is_same_fact = (ex_fact == fact) or (
+                        new_entity_set and new_entity_set == ex_entities and (fact in ex_fact or ex_fact in fact)
                     )
-                    matched_mem.credibility = credibility
-                    matched_mem.memory_type = mem_type
-                    matched_mem.fact_summary = fact
-                matched_mem.mention_count += 1
-                matched_mem.salience = round(min(1.0, matched_mem.salience + 0.08), 3)
-                matched_mem.last_updated = update_time
-                matched_mem.last_accessed_at = update_time
-                for sp in speakers:
-                    if sp not in matched_mem.involved_speakers:
-                        matched_mem.involved_speakers.append(sp)
-                # 若本次情绪冲击更强烈，刷新情感锚点
-                if max_emo > max((float(v) for v in (matched_mem.dominant_emotions or {}).values()), default=0.0):
-                    matched_mem.emotional_valence = round(ctx_valence, 3)
-                    matched_mem.emotional_arousal = round(ctx_arousal, 3)
-                    matched_mem.dominant_emotions = {k: round(float(v), 3) for k, v in ctx_dom_emos.items()}
-            else:
-                node_valence = float(chunk.get("emotional_valence", ctx_valence))
-                node_arousal = float(chunk.get("emotional_arousal", ctx_arousal))
-                node_dom_emos = chunk.get("dominant_emotions") or {
-                    k: round(float(v), 3) for k, v in ctx_dom_emos.items()
-                }
-                new_node = CoreMemoryNode(
-                    fact_summary=fact,
-                    memory_type=mem_type,
-                    credibility=credibility,
-                    perspective_focus=perspective,
-                    involved_entities=entities,
-                    involved_speakers=speakers,
-                    time_indicator=time_ind,
-                    emotional_valence=round(max(-1.0, min(1.0, node_valence)), 3),
-                    emotional_arousal=round(max(0.0, min(1.0, node_arousal)), 3),
-                    dominant_emotions=node_dom_emos,
-                    salience=float(chunk.get("salience", init_salience)),
-                    mention_count=1,
-                    created_at=update_time,
-                    last_updated=update_time,
-                    last_accessed_at=update_time,
-                )
-                self.core_memories.append(new_node)
-                has_new = True
-                logger.info(
-                    f"📖 新增情感锚定记忆节点 [{mem_type} | cred:{credibility} | v:{new_node.emotional_valence:+.2f}]: {fact}"
-                )
+                    if is_same_fact:
+                        matched_mem = existing
+                        break
 
-        self._prune_memories_if_needed()
+                if matched_mem is not None:
+                    if credibility > matched_mem.credibility:
+                        logger.info(
+                            f"📈 [记忆可信度升级] '{fact}' 可信度从 {matched_mem.credibility} 提升至 {credibility} ({mem_type})"
+                        )
+                        matched_mem.credibility = credibility
+                        matched_mem.memory_type = mem_type
+                        matched_mem.fact_summary = fact
+                    matched_mem.mention_count += 1
+                    matched_mem.salience = round(min(1.0, matched_mem.salience + 0.08), 3)
+                    matched_mem.last_updated = update_time
+                    matched_mem.last_accessed_at = update_time
+                    for sp in speakers:
+                        if sp not in matched_mem.involved_speakers:
+                            matched_mem.involved_speakers.append(sp)
+                    # 若本次情绪冲击更强烈，刷新情感锚点
+                    if max_emo > max((float(v) for v in (matched_mem.dominant_emotions or {}).values()), default=0.0):
+                        matched_mem.emotional_valence = round(ctx_valence, 3)
+                        matched_mem.emotional_arousal = round(ctx_arousal, 3)
+                        matched_mem.dominant_emotions = {k: round(float(v), 3) for k, v in ctx_dom_emos.items()}
+                else:
+                    node_valence = float(chunk.get("emotional_valence", ctx_valence))
+                    node_arousal = float(chunk.get("emotional_arousal", ctx_arousal))
+                    node_dom_emos = chunk.get("dominant_emotions") or {
+                        k: round(float(v), 3) for k, v in ctx_dom_emos.items()
+                    }
+                    new_node = CoreMemoryNode(
+                        fact_summary=fact,
+                        memory_type=mem_type,
+                        credibility=credibility,
+                        perspective_focus=perspective,
+                        involved_entities=entities,
+                        involved_speakers=speakers,
+                        time_indicator=time_ind,
+                        emotional_valence=round(max(-1.0, min(1.0, node_valence)), 3),
+                        emotional_arousal=round(max(0.0, min(1.0, node_arousal)), 3),
+                        dominant_emotions=node_dom_emos,
+                        salience=float(chunk.get("salience", init_salience)),
+                        mention_count=1,
+                        created_at=update_time,
+                        last_updated=update_time,
+                        last_accessed_at=update_time,
+                    )
+                    self.core_memories.append(new_node)
+                    has_new = True
+                    logger.info(
+                        f"📖 新增情感锚定记忆节点 [{mem_type} | cred:{credibility} | v:{new_node.emotional_valence:+.2f}]: {fact}"
+                    )
+
+            self._prune_memories_if_needed()
         return "new_memory_found" if has_new else "memory_reinforced"
 
     def _prune_memories_if_needed(self) -> None:
@@ -736,51 +743,64 @@ class PsiAvatar:
             return True
         return False
 
+    def capture_turn_emotion_context(self, speaker_id: str = "unknown_stranger") -> dict:
+        """
+        在主线程同步拍下本轮事件的纯净情绪快照，供异步巩固线程只读使用，
+        彻底杜绝下一轮对话覆盖 last_turn_sparks / last_appraisal_result 导致的“串轮” Bug。
+        """
+        with self._state_lock:
+            turn_sparks = dict(getattr(self.engine.e_layer, "last_turn_sparks", {}) or {})
+            top_emos = dict(
+                sorted(
+                    ((k, round(float(v), 3)) for k, v in turn_sparks.items() if float(v) >= 0.12),
+                    key=lambda x: x[1],
+                    reverse=True,
+                )[:2]
+            )
+
+            last_occ = dict(self.last_appraisal_result or {})
+            turn_des = float(last_occ.get("desirability", 0.0))
+            turn_blame = float(last_occ.get("blameworthiness", 0.0))
+            turn_app = float(last_occ.get("appealingness", 0.0))
+            turn_dv = float(getattr(self.engine.e_layer, "last_turn_valence_delta", 0.0))
+            turn_da = abs(float(getattr(self.engine.e_layer, "last_turn_arousal_delta", 0.0)))
+
+            raw_event_valence = 0.55 * turn_des + 0.25 * turn_blame + 0.20 * turn_app
+            if abs(raw_event_valence) < 0.05 and abs(turn_dv) >= 0.05:
+                raw_event_valence = max(-1.0, min(1.0, turn_dv * 2.5))
+            event_valence = round(max(-1.0, min(1.0, raw_event_valence)), 3)
+
+            return {
+                "emotional_valence": event_valence,
+                "emotional_arousal": round(max(0.0, min(1.0, turn_da * 2.5)), 3),
+                "dominant_emotions": top_emos,
+                "speaker_id": speaker_id,
+            }
     def consolidate_turn(
         self,
         user_input: str,
         assistant_reply: str = "",
         speaker_id: str = "unknown_stranger",
         temperature: float = 0.15,
+        emotion_context: dict | None = None,  # 新增：接收主线程预拍快照
     ) -> str:
         """
         执行单轮双轨特质与情感记忆巩固（可由 AvatarOrchestrator 异步线程调用）：
-        严格锚定【本轮事件自身的即时情绪火花与即时 OCC 效价】，彻底杜绝把前几轮残留的全局愉悦贴到本轮负面事件上。
+        优先使用主线程传入的 emotion_context 不可变快照，兼容同步直接调用。
         """
         if self.trait_factory is None:
             return "no_trait_factory"
         if not (user_input or "").strip():
             return "empty_input_skipped"
 
-        self._turns_since_consolidation = 0
-        turn_sparks = getattr(self.engine.e_layer, "last_turn_sparks", {}) or {}
-        top_emos = dict(
-            sorted(
-                ((k, round(float(v), 3)) for k, v in turn_sparks.items() if float(v) >= 0.12),
-                key=lambda x: x[1],
-                reverse=True,
-            )[:2]
+        with self._state_lock:
+            self._turns_since_consolidation = 0
+
+        ctx_snapshot = (
+            copy.deepcopy(emotion_context)
+            if emotion_context is not None
+            else self.capture_turn_emotion_context(speaker_id=speaker_id)
         )
-
-        # 计算本轮事件的纯净即时效价：综合本轮调制后 desirability、blameworthiness 与即时心境投影增量
-        last_occ = self.last_appraisal_result or {}
-        turn_des = float(last_occ.get("desirability", 0.0))
-        turn_blame = float(last_occ.get("blameworthiness", 0.0))
-        turn_app = float(last_occ.get("appealingness", 0.0))
-        turn_dv = float(getattr(self.engine.e_layer, "last_turn_valence_delta", 0.0))
-        turn_da = abs(float(getattr(self.engine.e_layer, "last_turn_arousal_delta", 0.0)))
-
-        raw_event_valence = 0.55 * turn_des + 0.25 * turn_blame + 0.20 * turn_app
-        if abs(raw_event_valence) < 0.05 and abs(turn_dv) >= 0.05:
-            raw_event_valence = max(-1.0, min(1.0, turn_dv * 2.5))
-        event_valence = round(max(-1.0, min(1.0, raw_event_valence)), 3)
-
-        emotion_context = {
-            "emotional_valence": event_valence,
-            "emotional_arousal": round(max(0.0, min(1.0, turn_da * 2.5)), 3),
-            "dominant_emotions": top_emos,
-            "speaker_id": speaker_id,
-        }
 
         combined_text = (
             f"说话人({speaker_id}): {user_input}\n{self.character_name}回复: {assistant_reply}"
@@ -790,7 +810,7 @@ class PsiAvatar:
         return self.append_new_trait(
             combined_text,
             temperature=temperature,
-            emotion_context=emotion_context,
+            emotion_context=ctx_snapshot,
             source_mode="dialogue",
         )
 
@@ -866,25 +886,26 @@ class PsiAvatar:
 
     def export_avatar_state(self) -> dict:
         """将当前智能体的所有运行时状态导出为可持久化的字典"""
-        # 1. 获取 PSI 核心引擎的实时扁平状态
-        engine_snapshot = self.engine.to_dict()
+        with self._state_lock:
+            # 1. 获取 PSI 核心引擎的实时扁平状态
+            engine_snapshot = self.engine.to_dict()
 
-        # 2. 组装完整的持久化结构
-        archive_data = {
-            "metadata": {
-                "character_name": self.character_name,
-                "profession": self.profession,
-                "mbti": self.engine.p_layer.mbti,
-                "ocean_dna": self.engine.p_layer.ocean
-            },
-            "psi_live_state": engine_snapshot,
-            "trait_memory_bank": self.trait_list,  # 持久化特质库
-            "core_memory_bank": [asdict(m) if hasattr(m, "__dataclass_fields__") else m for m in self.core_memories],   # 核心记忆库
-            "epistemic_graph": self.epistemic_graph.to_dict(),  # L0~L3 个人认知本体树与职业轶事卡片
-            "autonomous_appraiser": self.appraiser.to_dict(),
-            "chat_history": self.message_history.export_history() if hasattr(self.message_history,
-                                                                             'export_history') else []
-        }
+            # 2. 组装完整的持久化结构
+            archive_data = {
+                "metadata": {
+                    "character_name": self.character_name,
+                    "profession": self.profession,
+                    "mbti": self.engine.p_layer.mbti,
+                    "ocean_dna": self.engine.p_layer.ocean
+                },
+                "psi_live_state": engine_snapshot,
+                "trait_memory_bank": self.trait_list,  # 持久化特质库
+                "core_memory_bank": [asdict(m) if hasattr(m, "__dataclass_fields__") else m for m in self.core_memories],   # 核心记忆库
+                "epistemic_graph": self.epistemic_graph.to_dict(),  # L0~L3 个人认知本体树与职业轶事卡片
+                "autonomous_appraiser": self.appraiser.to_dict(),
+                "chat_history": self.message_history.export_history() if hasattr(self.message_history,
+                                                                                 'export_history') else []
+            }
         logger.info(f"Avatar [{self.character_name}] state successfully serialized.")
         return archive_data
 
@@ -892,87 +913,88 @@ class PsiAvatar:
         """
         从持久化字典中反序列化，完美恢复元数据、深层 PSI 心理状态、特质库、核心记忆与会话历史
         """
-        try:
-            # 1. 恢复元数据层身份属性（防止冷启动实例化后属性未同步）
-            metadata = archive_data.get("metadata", {})
-            self.character_name = metadata.get("character_name", self.character_name)
-            self.profession = metadata.get("profession", self.profession)
+        with self._state_lock:
+            try:
+                # 1. 恢复元数据层身份属性（防止冷启动实例化后属性未同步）
+                metadata = archive_data.get("metadata", {})
+                self.character_name = metadata.get("character_name", self.character_name)
+                self.profession = metadata.get("profession", self.profession)
 
-            mbti = metadata.get("mbti", "UNKNOWN")
-            ocean_dna = metadata.get("ocean_dna", {})
+                mbti = metadata.get("mbti", "UNKNOWN")
+                ocean_dna = metadata.get("ocean_dna", {})
 
-            # 2. 强行灌入来自 engine.to_dict() 的全量运行时图谱变量
-            live_state = archive_data.get("psi_live_state", {})
+                # 2. 强行灌入来自 engine.to_dict() 的全量运行时图谱变量
+                live_state = archive_data.get("psi_live_state", {})
 
-            if hasattr(self.engine, "force_sync_state"):
-                full_sync_payload = {
-                    "mbti": mbti,
-                    "ocean_dna": ocean_dna,
-                    **live_state
-                }
-                self.engine.force_sync_state(full_sync_payload)
-            else:
-                logger.warning(
-                    "PSI Engine lacks direct force_sync_state method. Attempting regular property hydration.")
-                if hasattr(self.engine, 'p_layer'):
-                    self.engine.p_layer.mbti = mbti
-                    self.engine.p_layer.ocean = ocean_dna
-                if "anger_habit_counter" in live_state:
-                    self.engine.anger_habit_counter = live_state["anger_habit_counter"]
-                if "in_hardship_flag" in live_state:
-                    self.engine.in_hardship_flag = live_state["in_hardship_flag"]
+                if hasattr(self.engine, "force_sync_state"):
+                    full_sync_payload = {
+                        "mbti": mbti,
+                        "ocean_dna": ocean_dna,
+                        **live_state
+                    }
+                    self.engine.force_sync_state(full_sync_payload)
+                else:
+                    logger.warning(
+                        "PSI Engine lacks direct force_sync_state method. Attempting regular property hydration.")
+                    if hasattr(self.engine, 'p_layer'):
+                        self.engine.p_layer.mbti = mbti
+                        self.engine.p_layer.ocean = ocean_dna
+                    if "anger_habit_counter" in live_state:
+                        self.engine.anger_habit_counter = live_state["anger_habit_counter"]
+                    if "in_hardship_flag" in live_state:
+                        self.engine.in_hardship_flag = live_state["in_hardship_flag"]
 
-            if "autonomous_appraiser" in archive_data and archive_data["autonomous_appraiser"]:
-                self.appraiser = CognitiveAppraiser.from_dict(
-                    archive_data["autonomous_appraiser"],
-                    llm_client=self.appraiser.llm_client,
-                    enable_llm=self.appraiser.enable_llm,
-                )
-            else:
-                self.appraiser.motive_tank.calibrate_by_ocean(self.engine.p_layer.ocean)
+                if "autonomous_appraiser" in archive_data and archive_data["autonomous_appraiser"]:
+                    self.appraiser = CognitiveAppraiser.from_dict(
+                        archive_data["autonomous_appraiser"],
+                        llm_client=self.appraiser.llm_client,
+                        enable_llm=self.appraiser.enable_llm,
+                    )
+                else:
+                    self.appraiser.motive_tank.calibrate_by_ocean(self.engine.p_layer.ocean)
 
-            # 3. 恢复静态特质知识库
-            self.trait_list = archive_data.get("trait_memory_bank", [])
+                # 3. 恢复静态特质知识库
+                self.trait_list = archive_data.get("trait_memory_bank", [])
 
-            # 4. 恢复强类型核心记忆库与个人认知本体树（兼容无 epistemic_graph 的旧存档）
-            raw_core_mems = archive_data.get("core_memory_bank", [])
-            self.core_memories = [CoreMemoryNode.from_dict(m) for m in raw_core_mems]
+                # 4. 恢复强类型核心记忆库与个人认知本体树（兼容无 epistemic_graph 的旧存档）
+                raw_core_mems = archive_data.get("core_memory_bank", [])
+                self.core_memories = [CoreMemoryNode.from_dict(m) for m in raw_core_mems]
 
-            if "epistemic_graph" in archive_data and archive_data["epistemic_graph"]:
-                self.epistemic_graph = PersonalEpistemicGraph.from_dict(
-                    archive_data["epistemic_graph"],
-                    fallback_profession=self.profession,
-                    embedding_fn=self.retriever.embedding_fn,
-                )
-            else:
-                self.epistemic_graph = PersonalEpistemicGraph(
-                    profession=self.profession,
-                    embedding_fn=self.retriever.embedding_fn,
-                )
-                self.epistemic_graph.sync_from_traits_and_memories(self.trait_list, self.core_memories)
+                if "epistemic_graph" in archive_data and archive_data["epistemic_graph"]:
+                    self.epistemic_graph = PersonalEpistemicGraph.from_dict(
+                        archive_data["epistemic_graph"],
+                        fallback_profession=self.profession,
+                        embedding_fn=self.retriever.embedding_fn,
+                    )
+                else:
+                    self.epistemic_graph = PersonalEpistemicGraph(
+                        profession=self.profession,
+                        embedding_fn=self.retriever.embedding_fn,
+                    )
+                    self.epistemic_graph.sync_from_traits_and_memories(self.trait_list, self.core_memories)
 
-            # 5. 🌟 融合第二个方法的亮点：防御性清洗对话历史时间戳后再交由 message_history 加载
-            if hasattr(self.message_history, 'load_history') and "chat_history" in archive_data:
-                hydrated_history = []
-                for turn in archive_data["chat_history"]:
-                    clean_turn = dict(turn)
-                    ts_raw = clean_turn.get("timestamp")
-                    if isinstance(ts_raw, str):
-                        try:
-                            clean_turn["timestamp"] = datetime.fromisoformat(ts_raw)
-                        except ValueError:
+                # 5. 🌟 融合第二个方法的亮点：防御性清洗对话历史时间戳后再交由 message_history 加载
+                if hasattr(self.message_history, 'load_history') and "chat_history" in archive_data:
+                    hydrated_history = []
+                    for turn in archive_data["chat_history"]:
+                        clean_turn = dict(turn)
+                        ts_raw = clean_turn.get("timestamp")
+                        if isinstance(ts_raw, str):
                             try:
-                                dt = datetime.strptime(ts_raw, "%Y-%m-%d %H:%M:%S")
-                                clean_turn["timestamp"] = dt.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-                            except Exception:
-                                clean_turn["timestamp"] = datetime.now(ZoneInfo("Asia/Shanghai"))
-                    elif not isinstance(ts_raw, datetime):
-                        clean_turn["timestamp"] = datetime.now(ZoneInfo("Asia/Shanghai"))
-                    hydrated_history.append(clean_turn)
+                                clean_turn["timestamp"] = datetime.fromisoformat(ts_raw)
+                            except ValueError:
+                                try:
+                                    dt = datetime.strptime(ts_raw, "%Y-%m-%d %H:%M:%S")
+                                    clean_turn["timestamp"] = dt.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+                                except Exception:
+                                    clean_turn["timestamp"] = datetime.now(ZoneInfo("Asia/Shanghai"))
+                        elif not isinstance(ts_raw, datetime):
+                            clean_turn["timestamp"] = datetime.now(ZoneInfo("Asia/Shanghai"))
+                        hydrated_history.append(clean_turn)
 
-                self.message_history.load_history(hydrated_history)
+                    self.message_history.load_history(hydrated_history)
 
-            logger.info(f"Avatar [{self.character_name}] state and personality metadata successfully reloaded. okay")
-        except Exception as e:
-            logger.error(f"Critical error while loading avatar state for {self.character_name}: {e}")
-            raise e
+                logger.info(f"Avatar [{self.character_name}] state and personality metadata successfully reloaded. okay")
+            except Exception as e:
+                logger.error(f"Critical error while loading avatar state for {self.character_name}: {e}")
+                raise e

@@ -168,7 +168,7 @@ class AvatarOrchestrator:
         lock_ctx = self._llm_lock if self.serialize_llm_calls else nullcontext()
 
         with lock_ctx:
-            # 1. 统一单点认知评估 + 状态内化 + 物理时钟推进（消灭双脑撕裂与硬编码 user_plans）
+            # 1. 统一单点认知评估 + 状态内化 + 物理时钟推进
             avatar.appraise_and_update(
                 user_input=clean_msg,
                 context=context,
@@ -177,7 +177,10 @@ class AvatarOrchestrator:
                 temperature=reflect_tempe,
             )
 
-            # 2. 基于最新物理衰减与刺激结算后的心理状态，生成文本回复（自动使用标准多轮 messages + Top-K 相关特质/记忆）
+            # 1.5 在主线程立刻拍下本轮情绪快照（防下一轮覆盖造成异步巩固串轮）
+            emotion_ctx_snapshot = avatar.capture_turn_emotion_context(speaker_id=speaker_id)
+
+            # 2. 基于最新心理状态生成文本回复
             chat_payload = avatar.get_common_chat_payload(context, clean_msg, speaker_id=speaker_id)
             chat_response = self.llm_client.chat.completions.create(
                 model=self.model_name, messages=chat_payload, temperature=system_tempe
@@ -185,13 +188,15 @@ class AvatarOrchestrator:
         reply_text = chat_response.choices[0].message.content.strip()
         avatar.record_chat_turn(clean_msg, reply_text, speaker_id=speaker_id)
 
-        # 3. 异步双轨特质与情感记忆巩固（不阻塞主对话延迟；本地 llama.cpp 场景下复用锁避免并发抢槽）
+        # 3. 异步双轨特质与情感记忆巩固（传入主线程拍好的不可变快照）
         if (
             self.enable_async_consolidation
             and self.llm_client is not None
             and avatar.should_consolidate_turn(clean_msg, speaker_id=speaker_id)
         ):
-            self._submit_async_consolidation(avatar, clean_msg, reply_text, speaker_id)
+            self._submit_async_consolidation(
+                avatar, clean_msg, reply_text, speaker_id, emotion_context=emotion_ctx_snapshot
+            )
 
         return reply_text
 
@@ -276,7 +281,12 @@ class AvatarOrchestrator:
         return {"initiated": True, "proposal": proposal, "message": opening_msg}
 
     def _submit_async_consolidation(
-        self, avatar: PsiAvatar, user_message: str, reply_text: str, speaker_id: str
+        self,
+        avatar: PsiAvatar,
+        user_message: str,
+        reply_text: str,
+        speaker_id: str,
+        emotion_context: dict | None = None,
     ) -> Future:
         """向后台线程池提交双轨抽取与情感记忆巩固任务，并清理已完成句柄"""
         self._pending_futures = [f for f in self._pending_futures if not f.done()]
@@ -289,6 +299,7 @@ class AvatarOrchestrator:
                         user_input=user_message,
                         assistant_reply=reply_text,
                         speaker_id=speaker_id,
+                        emotion_context=emotion_context,
                     )
             except Exception as exc:
                 logger.error(f"Async consolidation failed for {avatar.character_name}: {exc}")
