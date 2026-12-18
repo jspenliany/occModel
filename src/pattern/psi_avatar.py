@@ -63,6 +63,7 @@ class PsiAvatar:
         self.last_retrieved_memories: list[CoreMemoryNode] = []
         self.last_modulation_trace: dict = {}
         self.last_appraisal_result: dict = {}
+        self._last_turn_cache: dict | None = None  #缓存本轮 (query, speaker_id) 的检索与知识边界结果，消除重复计算
         self._turns_since_consolidation: int = 0
         self.max_core_memories: int = 200
         self._state_lock = threading.RLock()  #保护 trait_list / core_memories / epistemic_graph 并发读写
@@ -176,6 +177,13 @@ class PsiAvatar:
             memories=self.core_memories,
             epistemic_graph=self.epistemic_graph,
         )
+        self._last_turn_cache = {
+            "query": user_input,
+            "speaker_id": speaker_id,
+            "traits": list(self.last_retrieved_traits),
+            "memories": list(self.last_retrieved_memories),
+            "epistemic_report": epistemic_report,
+        }
         rel_intimacy = float(
             self.engine.p_layer.config.social_graph.get_relation(speaker_id, auto_create=False).effective_intimacy
         )
@@ -224,6 +232,13 @@ class PsiAvatar:
             relationship_intimacy=rel_intimacy,
         )
         self.last_modulation_trace = mod_trace
+        self._last_turn_cache = {
+            "query": user_input,
+            "speaker_id": speaker_id,
+            "traits": list(self.last_retrieved_traits),
+            "memories": list(self.last_retrieved_memories),
+            "epistemic_report": epistemic_report,
+        }
         modulated_occ["_modulation_trace"] = mod_trace
         self.last_appraisal_result = dict(modulated_occ)
         logger.debug(f"统一单点动态调制 OCC 结果: {modulated_occ}")
@@ -337,6 +352,7 @@ class PsiAvatar:
             )
         for pnode in promoted_nodes:
             logger.info(f"🌱 [认知耳濡目染晋升] {self.character_name} 从亲友 {speaker_id} 处习得 L1 概念节点: {pnode.title}")
+        self._last_turn_cache = None
 
     def get_common_chat_payload(
         self,
@@ -366,37 +382,42 @@ class PsiAvatar:
 
         # 严格按当前 user_input 动态检索【直接相关(关键词/实体) + 间接相关(语义簇/向量)】的特质与记忆（拒绝无条件硬塞前8条）
         with self._state_lock:
-            traits_snapshot = list(self.trait_list)
-            memories_snapshot = list(self.core_memories)
-            active_traits = (
-                [item["trait"] for item in self.retriever.retrieve_traits(query=user_input, traits=traits_snapshot, top_k=6)]
-                if traits_snapshot
-                else []
-            )
-            active_memories = (
-                [
-                    item["memory"]
-                    for item in self.retriever.retrieve_memories(
-                        query=user_input,
-                        memories=memories_snapshot,
-                        current_valence=self.engine.m_layer.valence,
-                        speaker_id=speaker_id,
-                        top_k=5,
-                    )
-                ]
-                if memories_snapshot
-                else []
-            )
-            self.last_retrieved_traits = active_traits
-            self.last_retrieved_memories = active_memories
-
-            epistemic_report = EpistemicDomainEvaluator.evaluate(
-                user_input=user_input,
-                profession=self.profession,
-                traits=traits_snapshot,
-                memories=memories_snapshot,
-                epistemic_graph=self.epistemic_graph,
-            )
+            cache = self._last_turn_cache
+            if cache and cache.get("query") == user_input and cache.get("speaker_id") == speaker_id:
+                active_traits = cache["traits"][:6]
+                active_memories = cache["memories"][:5]
+                epistemic_report = cache["epistemic_report"]
+            else:
+                traits_snapshot = list(self.trait_list)
+                memories_snapshot = list(self.core_memories)
+                active_traits = (
+                    [item["trait"] for item in self.retriever.retrieve_traits(query=user_input, traits=traits_snapshot, top_k=6)]
+                    if traits_snapshot
+                    else []
+                )
+                active_memories = (
+                    [
+                        item["memory"]
+                        for item in self.retriever.retrieve_memories(
+                            query=user_input,
+                            memories=memories_snapshot,
+                            current_valence=self.engine.m_layer.valence,
+                            speaker_id=speaker_id,
+                            top_k=5,
+                        )
+                    ]
+                    if memories_snapshot
+                    else []
+                )
+                epistemic_report = EpistemicDomainEvaluator.evaluate(
+                    user_input=user_input,
+                    profession=self.profession,
+                    traits=traits_snapshot,
+                    memories=memories_snapshot,
+                    epistemic_graph=self.epistemic_graph,
+                )
+                self.last_retrieved_traits = active_traits
+                self.last_retrieved_memories = active_memories
         epistemic_directive = EpistemicDomainEvaluator.render_prompt_directive(
             report=epistemic_report,
             profession=self.profession,
@@ -440,7 +461,7 @@ class PsiAvatar:
             return self.appraiser.render_autonomous_agenda_prompt()
         return ""
 
-    def get_charactor_name(self) -> str:
+    def get_character_name(self) -> str:
         return self.character_name
     def get_profession(self) -> str:
         return self.profession
@@ -585,6 +606,7 @@ class PsiAvatar:
                     unique_traits.append(trait)
 
             self.trait_list = unique_traits
+        self._last_turn_cache = None
         logger.info(f"{self.character_name} 当前特质库总数(已重组): {len(self.trait_list)}")
         return "new_trait_found"
 
@@ -704,6 +726,7 @@ class PsiAvatar:
                     )
 
             self._prune_memories_if_needed()
+        self._last_turn_cache = None
         return "new_memory_found" if has_new else "memory_reinforced"
 
     def _prune_memories_if_needed(self) -> None:
@@ -998,3 +1021,4 @@ class PsiAvatar:
             except Exception as e:
                 logger.error(f"Critical error while loading avatar state for {self.character_name}: {e}")
                 raise e
+        self._last_turn_cache = None

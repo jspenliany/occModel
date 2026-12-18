@@ -30,7 +30,6 @@ class MoodLayer:
         self.valence = self.baseline_valence
         self.arousal = self.baseline_arousal
         # 保留配置衰减率（作为无物理时间推进时的兜底参数）与物理时间半衰期（分钟）
-        self.decay_rate = state_cfg.decay_rate
         self.valence_half_life_minutes: float = 240.0
         self.arousal_half_life_minutes: float = 90.0
         self.belief_step_minutes: float = 30.0  # 每 30 分钟物理时间等价于 1 个标准信念/困境配置步长
@@ -178,7 +177,6 @@ class MoodLayer:
             "baseline_arousal": self.baseline_arousal,
             "valence": self.valence,
             "arousal": self.arousal,
-            "decay_rate": self.decay_rate,
             "valence_half_life_minutes": self.valence_half_life_minutes,
             "arousal_half_life_minutes": self.arousal_half_life_minutes,
             "last_updated_at": self.last_updated_at.isoformat(),
@@ -212,7 +210,7 @@ class MoodLayer:
 
         # 3. 还原心境数值状态（跳过已单独处理的 config 键，避免被覆盖为原始 dict）
         for key, value in data.items():
-            if key == "config":
+            if key in ("config", "decay_rate"):
                 continue
             if key == "last_updated_at":
                 if isinstance(value, str):

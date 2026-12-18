@@ -146,7 +146,6 @@ class OCCEmotionLayer:
         self.global_emotions: Dict[str, float] = {name: 0.0 for name in self.GLOBAL_EMOTION_NAMES}
         self.directed_emotions: Dict[str, Dict[str, float]] = {}
         self.last_speaker_id: str = "unknown_stranger"
-        self.decay_rate: float = 0.25
         self.last_updated_at: datetime = ensure_shanghai_tz(initial_time)
         # 记录最近一轮事件实际新激发的即时情绪火花与即时心境增量（供记忆情感印记精准锚定，防历史残留串味）
         self.last_turn_sparks: Dict[str, float] = {}
@@ -658,13 +657,11 @@ class OCCEmotionLayer:
             "last_updated_at": self.last_updated_at.isoformat(),
             # 保留旧版快照兼容字段
             "emotions": self.get_emotions_for_speaker(self.last_speaker_id),
-            "decay_rate": self.decay_rate,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> 'OCCEmotionLayer':
         instance = cls()
-        instance.decay_rate = float(data.get("decay_rate", 0.25))
         instance.last_speaker_id = str(data.get("last_speaker_id", "unknown_stranger"))
 
         ts_raw = data.get("last_updated_at")
