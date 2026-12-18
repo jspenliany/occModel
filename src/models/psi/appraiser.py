@@ -565,8 +565,8 @@ class PlanNode(BaseModel):
         default="",
         description="当该节点成为主导意图时，数字人内在渴望主动发起或引导的话题/行为方向"
     )
-    created_at: str = Field(default_factory=lambda: _now_shanghai().isoformat())
-    updated_at: str = Field(default_factory=lambda: _now_shanghai().isoformat())
+    created_at: str = Field(default_factory=lambda: now_shanghai().isoformat())
+    updated_at: str = Field(default_factory=lambda: now_shanghai().isoformat())
 
 
 class AutonomousPlanTree:
@@ -725,7 +725,7 @@ class AutonomousPlanTree:
                 existing.base_importance = _clamp(importance, 0.05, 1.0)
                 if "progress" in raw:
                     existing.progress = _clamp(float(raw["progress"]), 0.0, 1.0)
-                existing.updated_at = _now_shanghai().isoformat()
+                existing.updated_at = now_shanghai().isoformat()
             else:
                 node = self.add_plan(
                     plan_id=pid,
@@ -864,7 +864,7 @@ class AutonomousPlanTree:
         if not node or node.status in ("completed", "abandoned"):
             return node
 
-        now_iso = _now_shanghai().isoformat()
+        now_iso = now_shanghai().isoformat()
         node.updated_at = now_iso
         node.progress = _clamp(node.progress + float(progress_delta), 0.0, 1.0)
 
@@ -895,7 +895,7 @@ class AutonomousPlanTree:
     def _complete_node_and_rollup(self, node: PlanNode, motive_tank: PSIMotiveTank) -> None:
         node.progress = 1.0
         node.status = "completed"
-        node.updated_at = _now_shanghai().isoformat()
+        node.updated_at = now_shanghai().isoformat()
         if self.dominant_plan_id == node.plan_id:
             self.dominant_plan_id = None
 
@@ -913,7 +913,7 @@ class AutonomousPlanTree:
                     parent.progress = round(
                         sum(c.progress for c in valid_children) / len(valid_children), 3
                     )
-                    parent.updated_at = _now_shanghai().isoformat()
+                    parent.updated_at = now_shanghai().isoformat()
                     if all(c.status == "completed" for c in valid_children):
                         self._complete_node_and_rollup(parent, motive_tank)
 
@@ -1024,7 +1024,7 @@ class PendingProspect(BaseModel):
     speaker_id: str = ""
     expected_desirability: float = Field(..., ge=-1.0, le=1.0)
     confidence: float = Field(default=0.6, ge=0.0, le=1.0)
-    created_at: str = Field(default_factory=lambda: _now_shanghai().isoformat())
+    created_at: str = Field(default_factory=lambda: now_shanghai().isoformat())
     expires_at: Optional[str] = None
     status: ProspectLifecycle = "pending"
 
