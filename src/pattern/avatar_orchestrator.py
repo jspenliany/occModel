@@ -119,7 +119,7 @@ class AvatarOrchestrator:
         """核心批处理流：一键让所有注册的智能体通过统一单点评估感知外部世界并推进状态"""
         results = {}
         for key, avatar in self.avatars.items():
-            logger.info(f"Processing {key} character_name {avatar.get_charactor_name()} profession {avatar.get_profession()}")
+            logger.info(f"Processing {key} character_name {avatar.get_character_name()} profession {avatar.get_profession()}")
             try:
                 results[key] = avatar.appraise_and_update(
                     user_input=user_message,
@@ -136,7 +136,7 @@ class AvatarOrchestrator:
         """批量生成所有角色的文本回复"""
         responses = {}
         for key, avatar in self.avatars.items():
-            logger.info(f"Processing {key} character_name {avatar.get_charactor_name()} profession {avatar.get_profession()}  speaker_id {speaker_id}")
+            logger.info(f"Processing {key} character_name {avatar.get_character_name()} profession {avatar.get_profession()}  speaker_id {speaker_id}")
             try:
                 messages = avatar.get_common_chat_payload(context, user_message, speaker_id=speaker_id)
                 response = self.llm_client.chat.completions.create(
@@ -277,7 +277,7 @@ class AvatarOrchestrator:
             model=self.model_name, messages=payload, temperature=system_tempe
         )
         opening_msg = resp.choices[0].message.content.strip()
-        avatar.message_history.add_assistant_message(opening_msg)
+        avatar.message_history.add_assistant_message(opening_msg, speaker=avatar.character_name)
         return {"initiated": True, "proposal": proposal, "message": opening_msg}
 
     def _submit_async_consolidation(
