@@ -141,3 +141,15 @@ def get_now_time():
 def get_now_time_iso() -> str:
     """返回标准 ISO-8601 格式时间字符串（UTC+8，精确到秒），与 ChatTurnNode.timestamp: str 对齐"""
     return get_now_time().isoformat()
+
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+
+
+def now_shanghai() -> datetime:
+    return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
+
+def ensure_shanghai_tz(dt: datetime) -> datetime:
+    """统一归一化为 Asia/Shanghai 时区感知对象，防止 naive/aware 相减抛出 TypeError"""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=SHANGHAI_TZ)
+    return dt.astimezone(SHANGHAI_TZ)

@@ -6,6 +6,7 @@ from typing import Literal, Dict, Any, List, Optional, Tuple, Union
 from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 from src.logger_singleton import logger
+from src.utils.util_json import ensure_shanghai_tz, now_shanghai, SHANGHAI_TZ
 
 try:
     from langchain_core.prompts import ChatPromptTemplate
@@ -20,12 +21,6 @@ except ImportError:
 # ==============================================================================
 # 0. 基础工具函数（时区感知时钟、数值钳制、鲁棒 JSON 提取）
 # ==============================================================================
-
-SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
-
-
-def _now_shanghai() -> datetime:
-    return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
 
 
 def _clamp(val: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -387,7 +382,7 @@ class PSIMotiveTank:
             ),
         }
         self.calibrate_by_ocean(self.ocean)
-        self.last_tick_time: datetime = initial_time or _now_shanghai()
+        self.last_tick_time: datetime = ensure_shanghai_tz(initial_time)
 
     def calibrate_by_ocean(self, ocean: Dict[str, float]) -> None:
         """将 OCEAN 先天人格特质映射为四大动机槽的敏感度与消耗速率"""
@@ -428,7 +423,8 @@ class PSIMotiveTank:
         - 支持传入显式 elapsed_minutes 用于确定性仿真测试，否则自动计算与上次时间的真实分钟差。
         - 融入昼夜节律 (Circadian Rhythm)：深夜时段 (23:00~06:00) 持续对话生理疲劳消耗翻倍。
         """
-        current_dt = now or _now_shanghai()
+        self.last_tick_time = ensure_shanghai_tz(self.last_tick_time)
+        current_dt = ensure_shanghai_tz(now)
         if elapsed_minutes is not None:
             minutes = max(0.0, float(elapsed_minutes))
             current_dt = self.last_tick_time + timedelta(minutes=minutes)
@@ -518,12 +514,14 @@ class PSIMotiveTank:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PSIMotiveTank":
         ts_raw = data.get("last_tick_time")
-        parsed_ts = _now_shanghai()
+        parsed_ts = ensure_shanghai_tz(None)
         if isinstance(ts_raw, str):
             try:
-                parsed_ts = datetime.fromisoformat(ts_raw)
+                parsed_ts = ensure_shanghai_tz(datetime.fromisoformat(ts_raw))
             except ValueError:
-                parsed_ts = _now_shanghai()
+                parsed_ts = ensure_shanghai_tz(None)
+        elif isinstance(ts_raw, datetime):
+            parsed_ts = ensure_shanghai_tz(ts_raw)
         tank = cls(ocean=data.get("ocean"), initial_time=parsed_ts)
         for k, slot_dict in data.get("slots", {}).items():
             if k in tank.slots:
@@ -1059,7 +1057,7 @@ class ProspectTracker:
                 existing.confidence = _clamp(confidence, 0.0, 1.0)
                 return existing
 
-        ref_now = now or _now_shanghai()
+        ref_now = ensure_shanghai_tz(now)
         pid = f"prosp_{uuid.uuid4().hex[:8]}"
         node = PendingProspect(
             prospect_id=pid,
@@ -1076,7 +1074,7 @@ class ProspectTracker:
         return node
 
     def expire_stale(self, now: Optional[datetime] = None) -> int:
-        ref_now = now or _now_shanghai()
+        ref_now = ensure_shanghai_tz(now)
         expired_count = 0
         for p in self.prospects.values():
             if p.status == "pending" and p.expires_at:

@@ -3,18 +3,8 @@ from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 from src.models.psi.engine_config import EngineConfig
+from src.utils.util_json import now_shanghai, ensure_shanghai_tz, SHANGHAI_TZ
 
-SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
-
-
-def _now_shanghai() -> datetime:
-    return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
-
-def _ensure_shanghai_tz(dt: datetime) -> datetime:
-    """统一归一化为 Asia/Shanghai 时区感知对象，防止 naive/aware 相减抛出 TypeError"""
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=SHANGHAI_TZ)
-    return dt.astimezone(SHANGHAI_TZ)
 
 class MoodLayer:
     """
@@ -44,7 +34,7 @@ class MoodLayer:
         self.valence_half_life_minutes: float = 240.0
         self.arousal_half_life_minutes: float = 90.0
         self.belief_step_minutes: float = 30.0  # 每 30 分钟物理时间等价于 1 个标准信念/困境配置步长
-        self.last_updated_at: datetime = _ensure_shanghai_tz(initial_time) if initial_time else _now_shanghai()
+        self.last_updated_at: datetime = ensure_shanghai_tz(initial_time) if initial_time else now_shanghai()
 
         # === 🌟 核心升级：信念与放弃系统 ===
         self.competence = state_cfg.default_competence  # 必胜信念核心（内在成就感满足度）
@@ -64,8 +54,8 @@ class MoodLayer:
         2. 按同一物理时间标尺 (time_scale = Δt / belief_step_minutes) 推进信念沉淀、护盾消耗、困境雪崩与恢复，
            彻底消除高频对话刷步长或长时间静默只结算一次的失真。
         """
-        self.last_updated_at = _ensure_shanghai_tz(self.last_updated_at)
-        current_dt = _ensure_shanghai_tz(now) if now is not None else _now_shanghai()
+        self.last_updated_at = ensure_shanghai_tz(self.last_updated_at)
+        current_dt = ensure_shanghai_tz(now) if now is not None else now_shanghai()
 
         if elapsed_minutes is not None:
             minutes = max(0.0, float(elapsed_minutes))
@@ -218,7 +208,7 @@ class MoodLayer:
         instance.valence_half_life_minutes = 240.0
         instance.arousal_half_life_minutes = 90.0
         instance.belief_step_minutes = 30.0
-        instance.last_updated_at = _now_shanghai()
+        instance.last_updated_at = now_shanghai()
 
         # 3. 还原心境数值状态（跳过已单独处理的 config 键，避免被覆盖为原始 dict）
         for key, value in data.items():
@@ -232,7 +222,7 @@ class MoodLayer:
                             parsed = parsed.replace(tzinfo=SHANGHAI_TZ)
                         instance.last_updated_at = parsed
                     except ValueError:
-                        instance.last_updated_at = _now_shanghai()
+                        instance.last_updated_at = now_shanghai()
                 elif isinstance(value, datetime):
                     instance.last_updated_at = value
                 continue

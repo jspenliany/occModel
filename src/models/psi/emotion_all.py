@@ -3,12 +3,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 from src.logger_singleton import logger
-
-SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
-
-
-def _now_shanghai() -> datetime:
-    return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
+from src.utils.util_json import ensure_shanghai_tz, SHANGHAI_TZ, now_shanghai
 
 
 def _clamp(val: float, low: float, high: float) -> float:
@@ -152,7 +147,7 @@ class OCCEmotionLayer:
         self.directed_emotions: Dict[str, Dict[str, float]] = {}
         self.last_speaker_id: str = "unknown_stranger"
         self.decay_rate: float = 0.25
-        self.last_updated_at: datetime = initial_time or _now_shanghai()
+        self.last_updated_at: datetime = ensure_shanghai_tz(initial_time)
         # 记录最近一轮事件实际新激发的即时情绪火花与即时心境增量（供记忆情感印记精准锚定，防历史残留串味）
         self.last_turn_sparks: Dict[str, float] = {}
         self.last_turn_valence_delta: float = 0.0
@@ -353,7 +348,8 @@ class OCCEmotionLayer:
         基于真实物理时间 Δt 推进全局情绪池与所有人际分桶的差异化指数衰减，
         并自动回收归零的空桶防内存膨胀。
         """
-        current_dt = now or _now_shanghai()
+        self.last_updated_at = ensure_shanghai_tz(self.last_updated_at)
+        current_dt = ensure_shanghai_tz(now)
         if elapsed_minutes is not None:
             minutes = max(0.0, float(elapsed_minutes))
             current_dt = self.last_updated_at + timedelta(minutes=minutes)
@@ -674,14 +670,11 @@ class OCCEmotionLayer:
         ts_raw = data.get("last_updated_at")
         if isinstance(ts_raw, str):
             try:
-                parsed = datetime.fromisoformat(ts_raw)
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=SHANGHAI_TZ)
-                instance.last_updated_at = parsed
+                instance.last_updated_at = ensure_shanghai_tz(datetime.fromisoformat(ts_raw))
             except ValueError:
-                instance.last_updated_at = _now_shanghai()
+                instance.last_updated_at = ensure_shanghai_tz(None)
         elif isinstance(ts_raw, datetime):
-            instance.last_updated_at = ts_raw
+            instance.last_updated_at = ensure_shanghai_tz(ts_raw)
 
         # 1. 优先恢复新版双池隔离结构
         if "global_emotions" in data or "directed_emotions" in data:
