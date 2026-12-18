@@ -148,8 +148,9 @@ SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 def now_shanghai() -> datetime:
     return datetime.now(SHANGHAI_TZ).replace(microsecond=0)
 
-def ensure_shanghai_tz(dt: datetime) -> datetime:
-    """统一归一化为 Asia/Shanghai 时区感知对象，防止 naive/aware 相减抛出 TypeError"""
+def ensure_shanghai_tz(dt: datetime | None = None) -> datetime:
+    if dt is None:
+        return now_shanghai()
     if dt.tzinfo is None:
         return dt.replace(tzinfo=SHANGHAI_TZ)
     return dt.astimezone(SHANGHAI_TZ)
