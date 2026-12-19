@@ -47,22 +47,22 @@ class OccEngineConfig(BaseModel):
     emotions: Dict[str, EmotionFormulaConfig] = Field(
         default_factory=lambda: {
             "Joy": EmotionFormulaConfig(
-                threshold=ThresholdConfig(base_multiplier=0.4, ocean_trait="E", invert_trait=True),
+                threshold=ThresholdConfig(base_multiplier=0.18, ocean_trait="E", invert_trait=True),
                 personality_multipliers=[CompoundConfig(base_offset=1.0, ocean_trait="E", invert_trait=False)]
             ),
             "Distress": EmotionFormulaConfig(
-                threshold=ThresholdConfig(base_multiplier=0.5, ocean_trait="N", invert_trait=True),
+                threshold=ThresholdConfig(base_multiplier=0.21, ocean_trait="N", invert_trait=True),
                 personality_multipliers=[CompoundConfig(base_offset=1.0, ocean_trait="N", invert_trait=False)]
             ),
             "Anger": EmotionFormulaConfig(
-                threshold=ThresholdConfig(base_multiplier=0.6, ocean_trait="A", invert_trait=False),
+                threshold=ThresholdConfig(base_multiplier=0.27, ocean_trait="A", invert_trait=False),
                 personality_multipliers=[
                     CompoundConfig(base_offset=1.5, ocean_trait="A", invert_trait=True),
                     CompoundConfig(base_offset=1.0, ocean_trait="N", invert_trait=False)
                 ]
             ),
             "Remorse": EmotionFormulaConfig(
-                threshold=ThresholdConfig(base_multiplier=0.5, ocean_trait="C", invert_trait=True),
+                threshold=ThresholdConfig(base_multiplier=0.22, ocean_trait="C", invert_trait=True),
                 personality_multipliers=[
                     CompoundConfig(base_offset=1.0, ocean_trait="C", invert_trait=False),
                     CompoundConfig(base_offset=1.0, ocean_trait="N", invert_trait=False)
@@ -123,7 +123,12 @@ class PsychologicalStateConfig(BaseModel):
     """Configuration data governing emotional baseline decay and internal belief vectors"""
     default_base_valence: float = Field(default=0.0, description="默认初始/基线愉悦度 (Valence)")
     default_base_arousal: float = Field(default=0.0, description="默认初始/基线激活度 (Arousal)")
-    decay_rate: float = Field(default=0.05, description="情感向基线状态自然衰减的速度率")
+    decay_rate: float = Field(default=0.05, description="[已弃用/仅兼容旧存档] 旧版步长衰减率")
+
+    # 新增：接入 MoodLayer 的物理时间半衰期配置
+    valence_half_life_minutes: float = Field(default=240.0, description="愉悦度 (Valence) 物理半衰期（分钟）")
+    arousal_half_life_minutes: float = Field(default=90.0, description="激活度 (Arousal) 物理半衰期（分钟）")
+    belief_step_minutes: float = Field(default=30.0, description="信念沉淀/困境结算的标准物理时间步长（分钟）")
 
     # 信念与放弃系统
     default_competence: float = Field(default=0.7, description="初始必胜信念核心（内在成就感满足度基准值）")
