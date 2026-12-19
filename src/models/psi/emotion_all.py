@@ -256,6 +256,47 @@ class OCCEmotionLayer:
             if all(v <= 0.0 for v in bucket.values()):
                 self.directed_emotions.pop(uid, None)
 
+    def _evaluate_occ_spark(
+            self,
+            emo_key: str,
+            raw_intensity: float,
+            mood_mult: float,
+            personality_layer,
+            fallback_multiplier: float = 1.0,
+    ) -> float:
+        """
+        优先从 personality_layer.config.occ_engine 读取声明式阈值与人格乘数公式；
+        若该情绪未在 occ_engine.emotions 中声明，则平滑回退至 fallback_multiplier。
+        """
+        if raw_intensity <= 0.0:
+            return 0.0
+
+        occ_cfg = getattr(personality_layer.config, "occ_engine", None)
+        formula = occ_cfg.emotions.get(emo_key) if occ_cfg and occ_cfg.emotions else None
+
+        if formula is None:
+            return raw_intensity * fallback_multiplier * mood_mult
+
+        # 1. 计算人格触发阈值 (Threshold)
+        thr_cfg = formula.threshold
+        thr_trait = _clamp(personality_layer.get_trait(thr_cfg.ocean_trait), 0.0, 1.0)
+        eff_thr_trait = (1.0 - thr_trait) if thr_cfg.invert_trait else thr_trait
+        threshold = thr_cfg.base_multiplier * eff_thr_trait
+
+        # 未超过心理触发门槛则不激发火花
+        net_intensity = raw_intensity - threshold
+        if net_intensity <= 0.0:
+            return 0.0
+
+        # 2. 连乘所有人格加权系数 (Personality Multipliers)
+        p_mult = 1.0
+        for comp in formula.personality_multipliers:
+            t_val = _clamp(personality_layer.get_trait(comp.ocean_trait), 0.0, 1.0)
+            eff_val = (1.0 - t_val) if comp.invert_trait else t_val
+            p_mult *= (comp.base_offset + eff_val)
+
+        return net_intensity * p_mult * mood_mult
+
     def get_ambivalent_emotions(self, speaker_id: str = "unknown_stranger", inh_cfg=None) -> List[Dict]:
         """
         检测当前对话者视角下处于【势均力敌拉扯态】的正反拮抗情绪对，
@@ -556,10 +597,16 @@ class OCCEmotionLayer:
                 _spark("Relief", abs(desirability) * pos_mult)
         else:  # "none"
             if desirability > 0:
-                joy_spark = desirability * (1.0 + trait_E) * pos_mult
+                joy_spark = self._evaluate_occ_spark(
+                    "Joy", desirability, pos_mult, personality_layer,
+                    fallback_multiplier=(1.0 + trait_E),
+                )
                 _spark("Joy", joy_spark)
             elif desirability < 0:
-                distress_spark = abs(desirability) * (1.0 + trait_N) * neg_mult
+                distress_spark = self._evaluate_occ_spark(
+                    "Distress", abs(desirability), neg_mult, personality_layer,
+                    fallback_multiplier=(1.0 + trait_N),
+                )
                 _spark("Distress", distress_spark)
 
         # 1.3 他人遭遇 -> [按 speaker_id 隔离的人际靶向池]
@@ -602,12 +649,21 @@ class OCCEmotionLayer:
         if desirability > 0 and blameworthiness > 0:
             _spark("Gratitude", ((desirability + blameworthiness) / 2.0) * (0.45 + 0.65 * trait_A) * pos_mult)
         if desirability < 0 and blameworthiness < 0:
-            anger_spark = ((abs(desirability) + abs(blameworthiness)) / 2.0) * (1.5 - trait_A) * neg_mult
+            raw_anger = (abs(desirability) + abs(blameworthiness)) / 2.0
+            anger_spark = self._evaluate_occ_spark(
+                "Anger", raw_anger, neg_mult, personality_layer,
+                fallback_multiplier=(1.5 - trait_A),
+            )
             _spark("Anger", anger_spark)
         if desirability > 0 and self_blameworthiness > 0:
             _spark("Gratification", ((desirability + self_blameworthiness) / 2.0) * pos_mult)
         if desirability < 0 and self_blameworthiness < 0:
-            _spark("Remorse", ((abs(desirability) + abs(self_blameworthiness)) / 2.0) * (0.50 + 0.60 * trait_N) * neg_mult)
+            raw_remorse = (abs(desirability) + abs(self_blameworthiness)) / 2.0
+            remorse_spark = self._evaluate_occ_spark(
+                "Remorse", raw_remorse, neg_mult, personality_layer,
+                fallback_multiplier=(0.50 + 0.60 * trait_N),
+            )
+            _spark("Remorse", remorse_spark)
 
         # 4.5 处理由矛盾共存特质触发的双向微脉冲（保留“口嫌体正直”张力）
         for pulse in raw_appraisal.get("_ambivalent_pulses") or ():
