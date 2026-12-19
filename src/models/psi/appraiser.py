@@ -1334,18 +1334,19 @@ class CognitiveAppraiser:
         # 4.5 未决预期状态转移（登记新预期 或 结算已兑现/落空的预期）
         resolved_prospect = None
         if structured_result.prospect_status == "expected":
-            desc = structured_result.new_prospect_desc or user_input[:60]
-            exp_des = (
-                structured_result.desirability
-                if abs(structured_result.desirability) >= 0.1
-                else structured_result.future_desirability
-            )
-            if abs(exp_des) >= 0.1:
-                self.prospect_tracker.register_prospect(
-                    description=desc,
-                    expected_desirability=exp_des,
-                    now=now,
+            desc = (structured_result.new_prospect_desc or "").strip()
+            if desc and desc.lower() not in ("null", "none", "n/a", ""):
+                exp_des = (
+                    structured_result.desirability
+                    if abs(structured_result.desirability) >= 0.1
+                    else structured_result.future_desirability
                 )
+                if abs(exp_des) >= 0.18:
+                    self.prospect_tracker.register_prospect(
+                        description=desc,
+                        expected_desirability=exp_des,
+                        now=now,
+                    )
         elif structured_result.prospect_status in ("confirmed", "disconfirmed"):
             target_pid = structured_result.matched_prospect_id
             if not target_pid and active_prospects_view:
