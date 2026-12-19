@@ -951,14 +951,14 @@ SHORT-TERM ACTIVE EMOTIONS (OCC Spikes):
 
 1. "fact_summary": **统一使用简体中文**撰写一句干净、主语明确、过去或当前状态的客观事实陈述。必须抹除一切主观情感形容词（例如：“{example_fact}”）。
 2. "memory_type": 必须且只能从以下 4 个固定枚举值中选择一个：
-   - "episodic_experiential": 角色自身亲身参与、经历的实际事件或个人履历背景（如：{self.character_name} 养了一只小狗、{self.character_name} 办理了博士退学）。
+   - "episodic_experiential": 角色自身亲身参与、经历的实际事件或个人履历背景（如：{self.character_name} 养了一只小狗、{self.character_name} 办理了硕士退学）。
    - "episodic_observed": 角色在外界目击的、与自身无直接利害关系的第三方正在发生的事（如：路上看到有人吵架、看到苹果发了新手机）。
    - "subconscious_dream": 角色的梦境、潜意识幻觉、虚构的幻觉场景。
    - "semantic_hearsay": 听别人说的信息片段、传闻、八卦、新闻报道、第三方转述的碎片情报。
 3. "credibility": Float 范围 [0.0 到 1.0]，代表该记忆的现实可靠性。
    - 规则：亲身经历或目击赋予 1.0；听到的传闻/八卦根据描述赋予 0.4 - 0.7；梦境或幻觉统一赋予 0.1。
 4. "perspective_focus": 必须且只能从 ["first_person"（以 `{self.character_name}` 为主体）, "user_centric"（以对话另一方为主体）, "third_party"（第三方世界）] 中选择。
-5. "involved_entities": Array of Strings。**必须优先保留原文中文核心名词**（可附英文别名，如 `["小狗", "dog"]`、`["博士退学", "phd_dropout"]`），确保后续中文对话能精准召回该记忆。
+5. "involved_entities": Array of Strings。**必须优先保留原文中文核心名词**（可附英文别名，如 `["小狗", "dog"]`、`["硕士退学", "phd_dropout"]`），确保后续中文对话能精准召回该记忆。
 6. "time_indicator": 从 ["past"（过去的经历/历史）, "implied_current"（当前正在发生/持续拥有）, "future_planned"（计划或预期未来要发生的）] 中选择。
 
 # 🌟 CRITICAL INFERENCE & FILTERING RULES (推理与剪枝铁律 - 极其重要)
