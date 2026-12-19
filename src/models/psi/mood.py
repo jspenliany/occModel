@@ -30,9 +30,9 @@ class MoodLayer:
         self.valence = self.baseline_valence
         self.arousal = self.baseline_arousal
         # 保留配置衰减率（作为无物理时间推进时的兜底参数）与物理时间半衰期（分钟）
-        self.valence_half_life_minutes: float = 240.0
-        self.arousal_half_life_minutes: float = 90.0
-        self.belief_step_minutes: float = 30.0  # 每 30 分钟物理时间等价于 1 个标准信念/困境配置步长
+        self.valence_half_life_minutes: float = state_cfg.valence_half_life_minutes
+        self.arousal_half_life_minutes: float = state_cfg.arousal_half_life_minutes
+        self.belief_step_minutes: float = state_cfg.belief_step_minutes
         self.last_updated_at: datetime = ensure_shanghai_tz(initial_time) if initial_time else now_shanghai()
 
         # === 🌟 核心升级：信念与放弃系统 ===
@@ -145,22 +145,30 @@ class MoodLayer:
     def get_negative_mood_multiplier(self) -> float:
         """
         有界负向情绪放大乘数 ∈ [0.40, 2.20]：
-        心情越差、信心越低、放弃意愿越高，负面刺激越容易破防。
+        动态读取 HardshipResilienceConfig 中的权重与偏移参数。
         """
+        res_cfg = self.config.psychological_state.hardship_resilience
+        v_factor = res_cfg.mood_valence_impact_factor
+        c_offset = res_cfg.mood_competence_offset
+        g_offset = res_cfg.mood_giving_up_base_offset
+
         raw = (
-            (1.0 - 0.35 * self.valence)
-            * (1.15 - 0.40 * self.competence)
-            * (1.0 + 0.50 * self.giving_up_rate)
+            (1.0 - v_factor * self.valence)
+            * max(0.20, c_offset - 0.40 * self.competence)
+            * (g_offset + 0.50 * self.giving_up_rate)
         )
         return max(0.40, min(2.20, raw))
 
     def get_positive_mood_multiplier(self) -> float:
         """
         有界正向情绪增益乘数 ∈ [0.25, 1.60]：
-        心情越好、信心越足，正向情绪越容易放大；绝望摆烂时对好事钝化但绝不翻负。
+        动态读取 HardshipResilienceConfig 中的效价权重，绝望摆烂时钝化但绝不翻负。
         """
+        res_cfg = self.config.psychological_state.hardship_resilience
+        v_factor = res_cfg.mood_valence_impact_factor
+
         raw = (
-            (1.0 + 0.30 * self.valence)
+            (1.0 + 0.6 * v_factor * self.valence)
             * (0.70 + 0.40 * self.competence)
             * (1.0 - 0.50 * self.giving_up_rate)
         )
@@ -203,9 +211,10 @@ class MoodLayer:
             instance.config = EngineConfig()
 
         # 2. 初始化时间衰减默认字段（兼容旧存档）
-        instance.valence_half_life_minutes = 240.0
-        instance.arousal_half_life_minutes = 90.0
-        instance.belief_step_minutes = 30.0
+        state_cfg = instance.config.psychological_state
+        instance.valence_half_life_minutes = state_cfg.valence_half_life_minutes
+        instance.arousal_half_life_minutes = state_cfg.arousal_half_life_minutes
+        instance.belief_step_minutes = state_cfg.belief_step_minutes
         instance.last_updated_at = now_shanghai()
 
         # 3. 还原心境数值状态（跳过已单独处理的 config 键，避免被覆盖为原始 dict）
