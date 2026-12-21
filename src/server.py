@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.logger_singleton import logger
 from src.models.psi.engine_config import RelationalProfile
 from src.pattern.avatar_orchestrator import AvatarOrchestrator
+from src.models.psi.engine_config import build_relational_profile
 
 try:
     from openai import OpenAI
@@ -132,11 +133,17 @@ class ParticipantContract(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     user_id: str = Field(..., min_length=1)
-    relation_type: str = "stranger"
-    gender: str = "male"
-    intimacy_baseline: float = Field(default=0.0, ge=-1.0, le=1.0)
-    emotional_vulnerability: float = Field(default=1.0, ge=0.5, le=3.0)
-    power_dynamic: Literal["equal", "superior", "subordinate"] = "equal"
+    relation_type: Literal[
+        "stranger", "colleague", "leader", "friend",
+        "alumni", "comrade", "relative", "immediate_family",
+        "spouse", "parent", "child", "sibling",
+    ] = "stranger"
+    generation: Literal["elder", "peer", "junior"] = "peer"
+    gender: str = ""  # 对话人性别，如 "male" / "female"
+    custom_label: str = ""  # 可选具体称呼，如 "二舅" / "部门王总" / "大学室友"
+    intimacy_baseline: Optional[float] = Field(default=None, ge=-1.0, le=1.0)
+    emotional_vulnerability: Optional[float] = Field(default=None, ge=0.5, le=3.0)
+    power_dynamic: Optional[Literal["equal", "superior", "subordinate"]] = None
     social_contract_lore: str = f"本人是{gender}, 普通社交关系或陌生人。保持正常的社交边界、礼貌距离或默认防备。"
 
 

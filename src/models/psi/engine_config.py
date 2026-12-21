@@ -231,7 +231,8 @@ class RelationalProfile(BaseModel):
     def refresh_stage_and_role(self) -> None:
         cur = self.effective_intimacy
         fixed_kinship_or_org = {
-            "spouse", "parent", "child", "sibling", "family", "colleague", "boss", "subordinate"
+            "spouse", "parent", "child", "sibling", "family", "immediate_family",
+            "relative", "colleague", "boss", "leader", "subordinate", "alumni", "comrade",
         }
         if self.relation_type in fixed_kinship_or_org:
             # 固定亲属/职场身份：身份不改名，情感阶段发生冷战 -> 心寒疏离 -> 彻底决裂相变
@@ -262,7 +263,91 @@ class RelationalProfile(BaseModel):
             else:
                 self.relation_type, self.relationship_stage, self.emotional_vulnerability = "confidant", "bonded", 1.65
 
+RELATION_PRESETS: Dict[str, Dict[str, Any]] = {
+    "stranger": {
+        "intimacy": 0.0, "vuln": 1.0, "power": "equal",
+        "lore": "陌生路人。保持正常的社交边界、礼貌距离与默认防备。",
+    },
+    "colleague": {
+        "intimacy": 0.25, "vuln": 1.1, "power": "equal",
+        "lore": "职场同事。以工作协作为主，保持成年人职场分寸，不轻易交浅言深。",
+    },
+    "leader": {
+        "intimacy": 0.15, "vuln": 1.2, "power": "superior",
+        "lore": "职场领导/上级。保持职业尊重与情绪克制，避免当面顶撞。",
+    },
+    "friend": {
+        "intimacy": 0.65, "vuln": 1.4, "power": "equal",
+        "lore": "私交不错的朋友。说话轻松自然，可以适度调侃和分享真实想法。",
+    },
+    "alumni": {
+        "intimacy": 0.40, "vuln": 1.2, "power": "equal",
+        "lore": "同校校友。因共同的求学背景带有天然亲切感，交流比普通熟人更放松。",
+    },
+    "comrade": {
+        "intimacy": 0.75, "vuln": 1.6, "power": "equal",
+        "lore": "一起经历过历练的战友。信任基础深厚，说话直爽仗义、不绕弯子。",
+    },
+    "relative": {
+        "intimacy": 0.35, "vuln": 1.15, "power": "equal",
+        "lore": "普通亲戚。带有血缘/姻亲纽带，平时注重人情礼数与恰当分寸。",
+    },
+    "immediate_family": {
+        "intimacy": 0.85, "vuln": 1.8, "power": "equal",
+        "lore": "直属亲戚/至亲家人。血脉与生活深度绑定，说话无需客套，但彼此的冷漠或指责也最伤人。",
+    },
+}
 
+GENERATION_POWER_MAP = {
+    "elder": ("superior", "对方是你的长辈，称呼与语气需保持基本敬重与克制。"),
+    "peer": ("equal", "双方为平辈，平等自然交流即可。"),
+    "junior": ("subordinate", "对方是你的晚辈，语气可带一点长辈的关照、务实引导或包容。"),
+}
+
+def build_relational_profile(
+    user_id: str,
+    relation_type: str = "stranger",
+    generation: str = "peer",
+    gender: str = "",
+    custom_label: str = "",
+    intimacy_baseline: Optional[float] = None,
+    emotional_vulnerability: Optional[float] = None,
+    power_dynamic: Optional[str] = None,
+    social_contract_lore: Optional[str] = None,
+) -> RelationalProfile:
+    rel_key = (relation_type or "stranger").lower().strip()
+    gen_key = (generation or "peer").lower().strip()
+    preset = RELATION_PRESETS.get(rel_key, RELATION_PRESETS["stranger"])
+    gen_power, gen_hint = GENERATION_POWER_MAP.get(gen_key, GENERATION_POWER_MAP["peer"])
+
+    # 权力结构优先级：显式传入 > leader/boss 强制上位 > 辈分推导 > 预设默认
+    if power_dynamic:
+        final_power = power_dynamic
+    elif rel_key in ("leader", "boss"):
+        final_power = "superior"
+    else:
+        final_power = gen_power if gen_key in ("elder", "junior") else preset["power"]
+
+    # 拼装包含称呼、性别、辈分的完整契约描述
+    meta_tags = []
+    if custom_label:
+        meta_tags.append(f"具体称呼/身份: {custom_label}")
+    if gender:
+        meta_tags.append(f"对方性别: {gender}")
+    meta_prefix = f"（{'，'.join(meta_tags)}）" if meta_tags else ""
+
+    final_lore = social_contract_lore or f"{preset['lore']}{meta_prefix} {gen_hint}".strip()
+
+    return RelationalProfile(
+        target_user_id=user_id,
+        relation_type=rel_key,
+        intimacy_baseline=intimacy_baseline if intimacy_baseline is not None else preset["intimacy"],
+        emotional_vulnerability=(
+            emotional_vulnerability if emotional_vulnerability is not None else preset["vuln"]
+        ),
+        power_dynamic=final_power,
+        social_contract_lore=final_lore,
+    )
 
 class SocialGraphConfig(BaseModel):
     """全局社交关系图谱管理中心（支持具体陌生人自动建档与关系动态演化）"""
