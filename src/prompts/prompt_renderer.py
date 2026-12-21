@@ -607,6 +607,8 @@ class LLMPromptRenderer:
         memories_list: list = None,
         agenda_prompt_block: str = "",
         epistemic_directive_block: str = "",
+        scene_mode: str = "online_dm",  # "online_dm" | "online_group"
+        group_participants: list[str] | None = None,
     ) -> str:
         """
         Main interface method:
@@ -653,6 +655,17 @@ class LLMPromptRenderer:
         # get real-person reply style
         answer_style = self._format_self_involvement_model(avatar_state)
         epistemic_section = f"\n{epistemic_directive_block.strip()}\n" if epistemic_directive_block else ""
+        # get chat mode
+        if scene_mode == "online_group":
+            members = ", ".join(group_participants) if group_participants else "multiple participants"
+            scene_block = (
+                f"- Medium: Online group text chat (IM app). You are NOT physically in the same room.\n"
+                f"- Present in chat: {members}. Plural pronouns like '你们' refer to the group members."
+            )
+        else:
+            scene_block = (
+                "- Medium: Online 1-on-1 mobile text chat (IM app). You are NOT face-to-face and NOT in the same physical room unless explicitly stated in the conversation."
+            )
         # Build the functional raw text system prompt
         system_prompt = f"""# ROLE IDENTITY DEFINITION
 
@@ -667,6 +680,7 @@ Background Core Lore: {core_lore}
 
 ### INTERLOCUTOR & RELATIONAL CONTEXT (当前对话者与社会关系契约)
 {relation_str}
+{scene_block}
 
 ### OUTER EXPRESSION STRATEGY (外显社交面具与表里分离约束 - 必须严格遵守)
 - Social Masking Level: {display_strategy.masking_level} ({display_strategy.strategy_code})
