@@ -7,14 +7,12 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
-
+import uvicorn
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from openai import OpenAI
 from pydantic import BaseModel, Field
-
 from src.logger_singleton import logger
-from src.models.memory.memory_node import CoreMemoryNode
 from src.models.psi.engine_config import RelationalProfile
 from src.pattern.avatar_orchestrator import AvatarOrchestrator
 from src.pattern.lore_factory import DynamicLoreFactory
@@ -40,7 +38,8 @@ orchestrator = AvatarOrchestrator(
     enable_async_consolidation=True,
     serialize_llm_calls=True,
 )
-
+orchestrator.load_avatar_from_storage("cat_hair",lore_factory)
+orchestrator.load_avatar_from_storage("cat_meet",lore_factory)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -346,6 +345,7 @@ async def get_persona_state(persona_id: str, speaker_id: str = "unknown_stranger
 @app.put("/v1/conversations/{conversation_id}")
 async def upsert_conversation(conversation_id: str, req: ConversationUpsertRequest):
     """绑定会话与人设版本；reset=True 时用 recent_messages 重建 PsiAvatar 短期记忆"""
+    logger.debug("upsert_conversation---begin conversation_id %s", conversation_id)
     start = time.perf_counter()
     if req.persona_id not in store.personas or req.persona_id not in orchestrator.avatars:
         return error_response(
@@ -390,6 +390,7 @@ async def upsert_conversation(conversation_id: str, req: ConversationUpsertReque
             f"upsert_conversation conv_id={conversation_id} persona_id={req.persona_id} "
             f"reset={req.reset} seq={session.committed_seq} elapsed_ms={elapsed_ms}"
         )
+        logger.debug(f"upsert_conversation conv_id={conversation_id} persona_id={req.persona_id}")
         return {
             "conversation_id": conversation_id,
             "persona_id": session.persona_id,
@@ -603,3 +604,5 @@ async def commit_turn(
             "status": "COMMITTED",
             "committed_seq": session.committed_seq,
         }
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8088, reload=False)
