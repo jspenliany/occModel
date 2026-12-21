@@ -30,11 +30,55 @@ except ImportError:
 TRACE_ID_CTX: ContextVar[str] = ContextVar("trace_id", default="-")
 
 ENGINE_INTERNAL_TOKEN = os.getenv("ENGINE_INTERNAL_TOKEN", "").strip()
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()
-LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://0.0.0.0:8000/v1").strip()
+LLM_API_KEY = os.getenv("LLM_API_KEY", "help_yourself").strip()
 LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "google/gemma-4-31b-it").strip()
 ENABLE_ASYNC_CONSOLIDATION = os.getenv("ENABLE_ASYNC_CONSOLIDATION", "true").lower() == "true"
+SNAPSHOT_INTERVAL_SECONDS = int(os.getenv("SNAPSHOT_INTERVAL_SECONDS", "60"))
 
+async def _periodic_snapshot_loop():
+    """后台定时任务：每隔 N 秒将所有虚拟人心理状态异步落盘"""
+    while True:
+        await asyncio.sleep(SNAPSHOT_INTERVAL_SECONDS)
+        if not store.orchestrator.avatars:
+            continue
+        try:
+            # 定时快照不阻塞等待慢速 LLM 巩固，避免拖慢周期
+            await asyncio.to_thread(
+                store.orchestrator.save_all_avatars, wait_consolidation=False
+            )
+            logger.debug(
+                f"Periodic psyche snapshot saved ({len(store.orchestrator.avatars)} personas)."
+            )
+        except Exception as exc:
+            logger.error(f"Periodic psyche snapshot failed: {exc}")
+
+
+def _recover_personas_from_disk() -> int:
+    """服务启动时扫描 psyche_storage 目录，自动恢复上次落盘的虚拟人心理状态"""
+    storage_dir = store.orchestrator.storage_dir
+    if not os.path.isdir(storage_dir):
+        return 0
+
+    recovered = 0
+    for fname in os.listdir(storage_dir):
+        if not fname.endswith("_psyche.json"):
+            continue
+        persona_id = fname[: -len("_psyche.json")]
+        ok = store.orchestrator.load_avatar_from_storage(
+            persona_id, store.orchestrator.lore_factory
+        )
+        if ok:
+            store.persona_meta.setdefault(
+                persona_id,
+                {
+                    "config_id": "recovered_from_disk",
+                    "version": 1,
+                    "updated_at": _utc_now_iso(),
+                },
+            )
+            recovered += 1
+    return recovered
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -267,13 +311,30 @@ store = ManagedEngineStore()
 # ==============================================================================
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # 1. 启动时自动从磁盘恢复历史心理快照
+    recovered_count = await asyncio.to_thread(_recover_personas_from_disk)
     logger.info(
         f"Virtual Person Managed Engine API starting | model={store.orchestrator.model_name} "
-        f"| llm_mode={'live' if store.llm_client else 'dry_run'}"
+        f"| recovered_personas={recovered_count} | snapshot_interval={SNAPSHOT_INTERVAL_SECONDS}s"
     )
-    yield
-    logger.info("Shutting down AvatarOrchestrator consolidation executor...")
-    store.orchestrator.shutdown(wait=True)
+
+    # 2. 启动后台定时落盘协程
+    snapshot_task = asyncio.create_task(_periodic_snapshot_loop())
+    try:
+        yield
+    finally:
+        # 3. 优雅停机：取消定时任务 -> 等待在途记忆巩固 -> 执行最终全量落盘
+        snapshot_task.cancel()
+        try:
+            await snapshot_task
+        except asyncio.CancelledError:
+            pass
+
+        logger.info("Flushing final psyche snapshots before shutdown...")
+        await asyncio.to_thread(
+            store.orchestrator.save_all_avatars, wait_consolidation=True
+        )
+        store.orchestrator.shutdown(wait=True)
 
 
 app = FastAPI(

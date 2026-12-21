@@ -349,9 +349,10 @@ class AvatarOrchestrator:
             try:
                 archive_data = avatar.export_avatar_state()
                 file_path = os.path.join(self.storage_dir, f"{key}_psyche.json")
-                logger.debug(f"Saving archive for {key}: {archive_data}")
-                with open(file_path, 'w', encoding='utf-8') as f:
+                tmp_path = f"{file_path}.tmp"
+                with open(tmp_path, "w", encoding="utf-8") as f:
                     json.dump(archive_data, f, ensure_ascii=False, indent=2, cls=DateTimeEncoder)
+                os.replace(tmp_path, file_path)  # 原子替换，即使崩溃也不会留下半截损坏文件
 
                 logger.info(f"Successfully saved persistence file for avatar key: {key}")
             except Exception as e:
