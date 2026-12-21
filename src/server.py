@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from enum import Enum
 import os, re
-import time
+import time, uvicorn
 from typing import Any, Dict, List, Literal, Optional
 import uuid
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
@@ -743,3 +743,6 @@ async def idle_tick(conversation_id: str, req: IdleTickRequest):
             proactive_opening_hint=str(proposal.get("proactive_opening_hint", "")),
             opening_message=opening_msg,
         )
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=8088, reload=False)
