@@ -10,9 +10,10 @@ class LLMPromptRenderer:
     Translates structural states (Personality, Mood, Emotion) from the PSI framework
     into highly explicit instructions that force LLMs to output matching dialog and behavior.
     """
-    def __init__(self, character_name: str, profession: str, lore_factory: DynamicLoreFactory):
+    def __init__(self, character_name: str, profession: str, gender: str, lore_factory: DynamicLoreFactory):
         self.character_name = character_name
         self.profession = profession
+        self.gender = gender
         self.lore_factory = lore_factory
 
     def _get_mbti_behavioral_lens(self, mbti: str, is_negative_mood: bool) -> str:
@@ -629,6 +630,8 @@ class LLMPromptRenderer:
         ocean_dna = avatar_state.get("ocean_dna", {})
         dna_str = ", ".join([f"{k}: {v}" for k, v in ocean_dna.items()])
 
+        #
+        gender_line= f"\nGender: {self.gender}" if self.gender else ""
         #get core_lore
         core_lore = self.lore_factory.create_core_lore(self.profession, mbti, ocean_dna)
         # get traits & cognitive dissonance (保留上游检索器的直接+间接相关性排序，不再按 mention_count 强行重排)
@@ -670,7 +673,7 @@ class LLMPromptRenderer:
         system_prompt = f"""# ROLE IDENTITY DEFINITION
 
 You are an advanced digital avatar simulating an autonomous human psyche.
-Name: {self.character_name}
+Name: {self.character_name}{gender_line}
 Background Core Lore: {core_lore} 
 {epistemic_section}
 ### HARD-WIRED PERSONALITY TRAITS & BIOLOGICAL LIMITS
@@ -739,13 +742,14 @@ Background Core Lore: {core_lore}
         Generates the final comprehensive System Prompt string injected directly into the LLM API.
         """
         logger.debug("Rendering benchmark prompt...begin")
-
+        #
+        gender_line= f"\nGender: {self.gender}" if self.gender else ""
         # Build the functional raw text system prompt
         system_prompt = f"""# ROLE IDENTITY DEFINITION
 
 You are an advanced digital avatar simulating an autonomous human psyche.
 Name: {self.character_name}
-Background Core Lore: A professional {self.profession}
+Background Core Lore: A professional {self.profession}{gender_line}
 
 ### COGNITIVE PERSONALITY ENGINE STATE (PSI-DNA)
 

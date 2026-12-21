@@ -32,7 +32,7 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://0.0.0.0:8000/v1").strip()
 LLM_API_KEY = os.getenv("LLM_API_KEY", "help_yourself").strip()
 LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "google/gemma-4-31b-it").strip()
 ENABLE_ASYNC_CONSOLIDATION = os.getenv("ENABLE_ASYNC_CONSOLIDATION", "true").lower() == "true"
-SNAPSHOT_INTERVAL_SECONDS = int(os.getenv("SNAPSHOT_INTERVAL_SECONDS", "60"))
+SNAPSHOT_INTERVAL_SECONDS = int(os.getenv("SNAPSHOT_INTERVAL_SECONDS", "180"))
 
 async def _periodic_snapshot_loop():
     """后台定时任务：每隔 N 秒将所有虚拟人心理状态异步落盘"""
@@ -133,10 +133,11 @@ class ParticipantContract(BaseModel):
 
     user_id: str = Field(..., min_length=1)
     relation_type: str = "stranger"
+    gender: str = "male"
     intimacy_baseline: float = Field(default=0.0, ge=-1.0, le=1.0)
     emotional_vulnerability: float = Field(default=1.0, ge=0.5, le=3.0)
     power_dynamic: Literal["equal", "superior", "subordinate"] = "equal"
-    social_contract_lore: str = "普通社交关系或陌生人。保持正常的社交边界、礼貌距离或默认防备。"
+    social_contract_lore: str = f"本人是{gender}, 普通社交关系或陌生人。保持正常的社交边界、礼貌距离或默认防备。"
 
 
 class PersonaSnapshotRequest(BaseModel):
@@ -145,6 +146,7 @@ class PersonaSnapshotRequest(BaseModel):
     config_id: str = Field(..., min_length=1)
     version: int = Field(..., ge=1)
     character_name: str = Field(..., min_length=1)
+    gender: str = "male" # male female
     mbti: str = "INTP-T"
     profession: str = "software engineer"
     core_lore: str = ""
@@ -438,6 +440,7 @@ async def upsert_persona(persona_id: str, req: PersonaSnapshotRequest):
         store.orchestrator.upsert_persona_avatar,
         persona_id=persona_id,
         character_name=req.character_name,
+        gender=req.gender,
         mbti=req.mbti,
         profession=req.profession,
         traits=req.traits,

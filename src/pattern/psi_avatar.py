@@ -30,6 +30,7 @@ class PsiAvatar:
         character_name: str,
         mbti: str,
         profession: str,
+        gender: str,
         lore_factory,
         trait_factory,
         llm_client=None,
@@ -37,12 +38,13 @@ class PsiAvatar:
     ):
         self.character_name = character_name
         self.profession = profession
-
+        self.gender = gender
         # 1. 内部组合 PSI 核心与渲染器
         self.engine = PSI3DGlassBridge(mbti, profession)
         self.renderer = LLMPromptRenderer(
             character_name=character_name,
             profession=profession,
+            gender=self.gender,
             lore_factory=lore_factory,
         )
         self.trait_factory = trait_factory
@@ -92,9 +94,11 @@ class PsiAvatar:
             else f"A professional {self.profession}."
         )
         rel_str = self.renderer._format_relationship_context(current_state)
+        #
+        gender_suffix = f", {self.gender}" if self.gender else ""
 
         sections = [
-            f"- 角色名: {self.character_name} ({self.profession}, {mbti})",
+            f"- 角色名: {self.character_name} ({self.profession}, {mbti}{gender_suffix})",
             f"- 核心背景: {core_lore}",
             f"- 当前说话人关系契约:\n{rel_str}",
         ]
@@ -926,6 +930,7 @@ class PsiAvatar:
                 "metadata": {
                     "character_name": self.character_name,
                     "profession": self.profession,
+                    "gender": self.gender,
                     "mbti": self.engine.p_layer.mbti,
                     "ocean_dna": self.engine.p_layer.ocean
                 },
@@ -950,6 +955,7 @@ class PsiAvatar:
                 metadata = archive_data.get("metadata", {})
                 self.character_name = metadata.get("character_name", self.character_name)
                 self.profession = metadata.get("profession", self.profession)
+                self.gender = metadata.get("gender", self.gender)
 
                 mbti = metadata.get("mbti", "UNKNOWN")
                 ocean_dna = metadata.get("ocean_dna", {})
