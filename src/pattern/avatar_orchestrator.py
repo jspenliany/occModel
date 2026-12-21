@@ -378,6 +378,7 @@ class AvatarOrchestrator:
                     character_name=metadata.get("character_name", key),
                     mbti=metadata.get("mbti", "INTP-T"),
                     profession=metadata.get("profession", "unknown"),
+                    gender=metadata.get("gender", "male"),
                     lore_factory=lore_factory,
                     trait_factory=self.trait_normalizer
                 )
@@ -400,6 +401,7 @@ class AvatarOrchestrator:
         self,
         persona_id: str,
         character_name: str,
+        gender: str,
         mbti: str,
         profession: str,
         traits: list[dict] | None = None,
@@ -413,6 +415,7 @@ class AvatarOrchestrator:
                     character_name=character_name,
                     mbti=mbti,
                     profession=profession,
+                    gender= gender,
                     lore_factory=self.lore_factory,
                     trait_factory=self.trait_normalizer,
                     llm_client=self.llm_client,
@@ -422,6 +425,7 @@ class AvatarOrchestrator:
             else:
                 avatar.character_name = character_name
                 avatar.profession = profession
+                avatar.gender = gender
                 avatar.renderer.character_name = character_name
                 avatar.renderer.profession = profession
 
