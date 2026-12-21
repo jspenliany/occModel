@@ -196,17 +196,14 @@ class TurnCreateResponse(BaseModel):
     display_strategy: DisplayStrategyPayload
     state_snapshot: Dict[str, Any]
 
-class TurnCreateResponse(BaseModel):
-    turn_id: str
-    conversation_id: str
-    persona_id: str
-    status: Literal["PENDING", "COMMITTED", "SUPPRESSED"]
-    appended_messages: int
-    committed_seq: int
-    pending_seq: int
-    reply_text: str
-    display_strategy: DisplayStrategyPayload
-    state_snapshot: Dict[str, Any]
+class TurnCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    turn_id: str = Field(..., min_length=1)
+    speaker_id: str = "unknown_stranger"
+    messages: List[TurnMessage] = Field(default_factory=list)
+    context_hint: str = ""
+    user_plans: Optional[List[Dict[str, Any]]] = None
 
 
 class TurnCommitRequest(BaseModel):
