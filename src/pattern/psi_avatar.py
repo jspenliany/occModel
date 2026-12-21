@@ -50,7 +50,7 @@ class PsiAvatar:
         self.trait_factory = trait_factory
         self.trait_list = []
         self.core_memories: list[CoreMemoryNode] = []
-        self.message_history = AvatarChatHistory()
+        self.message_history = AvatarChatHistory(max_turns=26)
         self.appraiser = CognitiveAppraiser(
             model_name=model_name,
             ocean=self.engine.p_layer.ocean,
