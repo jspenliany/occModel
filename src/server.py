@@ -4,16 +4,14 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from enum import Enum
-import os
+import os, re
 import time
 from typing import Any, Dict, List, Literal, Optional
 import uuid
-
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-
 from src.logger_singleton import logger
 from src.models.psi.engine_config import RelationalProfile
 from src.pattern.avatar_orchestrator import AvatarOrchestrator
@@ -92,7 +90,11 @@ def _build_llm_client():
     if LLM_BASE_URL:
         kwargs["base_url"] = LLM_BASE_URL
     return OpenAI(**kwargs)
-
+def _split_reply_bubbles(reply_text: str) -> List[str]:
+    """按 || 或全角 ｜｜ 切分回复为多条气泡，自动去除首尾空白与空串"""
+    if not reply_text:
+        return []
+    return [seg.strip() for seg in re.split(r"\|\||｜｜", reply_text) if seg and seg.strip()]
 
 # ==============================================================================
 # 1. 请求与响应强类型契约（对齐 ADR-0007，便于 Spring 对接）
@@ -175,23 +177,24 @@ class ConversationUpsertResponse(BaseModel):
     committed_seq: int
     status: Literal["BOUND"] = "BOUND"
 
-
-class TurnCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    turn_id: str = Field(..., min_length=1)
-    speaker_id: str = "unknown_stranger"
-    messages: List[TurnMessage] = Field(default_factory=list)
-    context_hint: str = ""
-    user_plans: Optional[List[Dict[str, Any]]] = None
-
-
 class DisplayStrategyPayload(BaseModel):
     masking_level: float
     strategy_code: str
     suggested_delay_seconds: float
     bubble_mode: str
 
+class TurnCreateResponse(BaseModel):
+    turn_id: str
+    conversation_id: str
+    persona_id: str
+    status: Literal["PENDING", "COMMITTED", "SUPPRESSED"]
+    appended_messages: int
+    committed_seq: int
+    pending_seq: int
+    reply_text: str
+    bubbles: List[str] = Field(default_factory=list)
+    display_strategy: DisplayStrategyPayload
+    state_snapshot: Dict[str, Any]
 
 class TurnCreateResponse(BaseModel):
     turn_id: str
@@ -583,6 +586,9 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
         )
 
         pending_seq = session.committed_seq + 1
+        reply_text = prepared["reply_text"]
+        bubbles = _split_reply_bubbles(reply_text)
+        pending_seq = session.committed_seq + 1
         response_data = {
             "turn_id": req.turn_id,
             "conversation_id": conversation_id,
@@ -591,7 +597,8 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
             "appended_messages": appended_count,
             "committed_seq": session.committed_seq,
             "pending_seq": pending_seq,
-            "reply_text": prepared["reply_text"],
+            "reply_text": reply_text,
+            "bubbles": bubbles,
             "display_strategy": prepared["display_strategy"],
             "state_snapshot": prepared["state_snapshot"],
         }
@@ -686,6 +693,7 @@ async def commit_turn(conversation_id: str, turn_id: str, req: TurnCommitRequest
 
         pending_resp["status"] = "COMMITTED"
         pending_resp["reply_text"] = final_text
+        pending_resp["bubbles"] = _split_reply_bubbles(final_text)
         pending_resp["committed_seq"] = session.committed_seq
         session.committed_turns[turn_id] = {
             "status": "COMMITTED",
