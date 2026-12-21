@@ -360,6 +360,7 @@ class PsiAvatar:
         user_input: str,
         speaker_id: str = "unknown_stranger",
         use_multi_turn: bool = True,
+        override_history: list[dict[str, str]] | None = None,
     ) -> list:
         """
         基于内化后的新状态，生成用于最终对话回复的 Prompt Payload：
@@ -441,8 +442,15 @@ class PsiAvatar:
             )
         ]
 
-        # 标准多轮 messages 组装
-        if use_multi_turn and self.message_history.history:
+        # 标准多轮 messages 组装：优先使用外部会话层传入的独立短期历史 (override_history)
+        if use_multi_turn and override_history is not None:
+            for turn in override_history[-16:]:
+                if turn["role"] == "assistant":
+                    messages.append(ChatCompletionAssistantMessageParam(role="assistant", content=turn["content"]))
+                else:
+                    messages.append(ChatCompletionUserMessageParam(role="user", content=turn["content"]))
+            messages.append(ChatCompletionUserMessageParam(role="user", content=user_input))
+        elif use_multi_turn and self.message_history.history:
             for turn in self.message_history.to_openai_messages(max_turns=8):
                 if turn["role"] == "assistant":
                     messages.append(ChatCompletionAssistantMessageParam(role="assistant", content=turn["content"]))

@@ -5,7 +5,9 @@ from src.models.psi.trait import TraitNormalizer
 from src.pattern.psi_avatar import PsiAvatar
 from src.prompts.display_rules import DisplayRuleCalculator
 from src.logger_singleton import logger
-from src.utils.util_json import extract_and_parse_json
+from collections import defaultdict
+from src.models.memory.memory_node import CoreMemoryNode
+from src.pattern.lore_factory import DynamicLoreFactory
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -95,7 +97,8 @@ class AvatarOrchestrator:
         )
         # 确保目录被自动创建
         os.makedirs(self.storage_dir, exist_ok=True)
-
+        self._persona_locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
+        self.lore_factory = DynamicLoreFactory()
         logger.info(f"Strict path hydration complete: {self.storage_dir}")
 
     def register_avatar(self, key: str, avatar: PsiAvatar):
@@ -387,3 +390,135 @@ class AvatarOrchestrator:
         except Exception as e:
             logger.error(f"Critical error during loading avatar [{key}] from storage: {e}")
             return False
+
+    def get_persona_lock(self, persona_id: str) -> threading.RLock:
+        """按 persona_id 隔离的并发锁，确保家人/同事/朋友同时发消息时串行演化同一个灵魂"""
+        return self._persona_locks[persona_id]
+
+    def upsert_persona_avatar(
+        self,
+        persona_id: str,
+        character_name: str,
+        mbti: str,
+        profession: str,
+        traits: list[dict] | None = None,
+        memories: list[dict] | None = None,
+    ) -> PsiAvatar:
+        """创建或热更新共享 PsiAvatar 实例（保留已有心境/情绪/关系演化，仅同步人设配置）"""
+        with self.get_persona_lock(persona_id):
+            avatar = self.avatars.get(persona_id)
+            if avatar is None:
+                avatar = PsiAvatar(
+                    character_name=character_name,
+                    mbti=mbti,
+                    profession=profession,
+                    lore_factory=self.lore_factory,
+                    trait_factory=self.trait_normalizer,
+                    llm_client=self.llm_client,
+                    model_name=self.model_name,
+                )
+                self.register_avatar(persona_id, avatar)
+            else:
+                avatar.character_name = character_name
+                avatar.profession = profession
+                avatar.renderer.character_name = character_name
+                avatar.renderer.profession = profession
+
+            with avatar._state_lock:
+                if traits:
+                    avatar.trait_list = [dict(t) for t in traits]
+                if memories:
+                    avatar.core_memories = [CoreMemoryNode.from_dict(m) for m in memories]
+                avatar.epistemic_graph.sync_from_traits_and_memories(
+                    avatar.trait_list, avatar.core_memories
+                )
+            return avatar
+
+    def prepare_pending_turn(
+        self,
+        persona_id: str,
+        user_message: str,
+        speaker_id: str = "unknown_stranger",
+        context_hint: str = "",
+        recent_history: list[dict[str, str]] | None = None,
+        user_plans: list | None = None,
+        reflect_tempe: float = 0.15,
+        system_tempe: float = 0.75,
+    ) -> dict:
+        """
+        两阶段提交 - 阶段 1 (Prepare)：
+        在共享 PsiAvatar 上执行认知评估、心境/情绪结算与草稿生成，但不写入对话历史、不触发记忆巩固。
+        """
+        avatar = self.avatars[persona_id]
+        clean_msg = (user_message or "").strip()
+        llm_lock = self._llm_lock if self.serialize_llm_calls else nullcontext()
+
+        with self.get_persona_lock(persona_id):
+            with llm_lock:
+                if clean_msg:
+                    avatar.appraise_and_update(
+                        user_input=clean_msg,
+                        context=context_hint,
+                        speaker_id=speaker_id,
+                        user_plans=user_plans,
+                        temperature=reflect_tempe,
+                    )
+                emotion_ctx_snapshot = avatar.capture_turn_emotion_context(speaker_id=speaker_id)
+                state_snapshot = avatar.engine.get_current_avatar_state(speaker_id=speaker_id)
+                strategy = DisplayRuleCalculator.compute(state_snapshot)
+
+                if self.llm_client is not None:
+                    chat_payload = avatar.get_common_chat_payload(
+                        context=context_hint,
+                        user_input=clean_msg or "在吗",
+                        speaker_id=speaker_id,
+                        override_history=recent_history,
+                    )
+                    chat_response = self.llm_client.chat.completions.create(
+                        model=self.model_name,
+                        messages=chat_payload,
+                        temperature=system_tempe,
+                    )
+                    reply_text = (chat_response.choices[0].message.content or "").strip()
+                else:
+                    reply_text = f"[{avatar.character_name}] 收到：{clean_msg}" if clean_msg else "在。"
+
+        return {
+            "reply_text": reply_text,
+            "state_snapshot": state_snapshot,
+            "display_strategy": {
+                "masking_level": strategy.masking_level,
+                "strategy_code": strategy.strategy_code,
+                "suggested_delay_seconds": strategy.suggested_delay_seconds,
+                "bubble_mode": strategy.bubble_mode,
+            },
+            "frozen_emo_ctx": emotion_ctx_snapshot,
+        }
+
+    def commit_pending_turn(
+        self,
+        persona_id: str,
+        user_message: str,
+        final_reply: str,
+        speaker_id: str = "unknown_stranger",
+        frozen_emo_ctx: dict | None = None,
+    ) -> None:
+        """
+        两阶段提交 - 阶段 2 (Commit)：
+        上游审核落库后确认提交：推进内生议程与伴侣耳濡目染，并按门控提交后台异步记忆巩固。
+        """
+        avatar = self.avatars.get(persona_id)
+        if avatar is None:
+            return
+        clean_msg = (user_message or "").strip()
+        with self.get_persona_lock(persona_id):
+            avatar.record_chat_turn(clean_msg, final_reply, speaker_id=speaker_id)
+            if (
+                self.enable_async_consolidation
+                and self.llm_client is not None
+                and avatar.should_consolidate_turn(clean_msg, speaker_id=speaker_id)
+            ):
+                avatar._turns_since_consolidation = 0
+                self._submit_async_consolidation(
+                    avatar, clean_msg, final_reply, speaker_id, emotion_context=frozen_emo_ctx
+                )

@@ -1,133 +1,227 @@
-# filename: server.py
 import asyncio
-import os
-import time
 from collections import defaultdict
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from enum import Enum
+import os
+import time
 from typing import Any, Dict, List, Literal, Optional
-import uvicorn
-from fastapi import FastAPI, status
+import uuid
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from openai import OpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
 from src.logger_singleton import logger
 from src.models.psi.engine_config import RelationalProfile
 from src.pattern.avatar_orchestrator import AvatarOrchestrator
-from src.pattern.lore_factory import DynamicLoreFactory
-from src.pattern.psi_avatar import PsiAvatar
-from src.prompts.display_rules import DisplayRuleCalculator
-from src.utils.util_json import get_now_time_iso
+
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
 
 
 # ==============================================================================
-# 0. 全局引擎配置与 FastAPI 生命周期管理
+# 0. 运行时配置与链路追踪上下文
 # ==============================================================================
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://0.0.0.0:8000/v1")
-LLM_API_KEY = os.getenv("LLM_API_KEY", "no-key-required")
-LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "google/gemma-4-31b-it")
-STORAGE_DIR = os.getenv("PSI_STORAGE_DIR", "data/psyche_storage")
+TRACE_ID_CTX: ContextVar[str] = ContextVar("trace_id", default="-")
 
-llm_client = OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
-lore_factory = DynamicLoreFactory()
-orchestrator = AvatarOrchestrator(
-    llm_client=llm_client,
-    model_name=LLM_MODEL_NAME,
-    storage_dir=STORAGE_DIR,
-    enable_async_consolidation=True,
-    serialize_llm_calls=True,
-)
-orchestrator.load_avatar_from_storage("cat_hair",lore_factory)
-orchestrator.load_avatar_from_storage("cat_meet",lore_factory)
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    logger.info(
-        f"Virtual Person Managed Engine starting... model={LLM_MODEL_NAME} base_url={LLM_BASE_URL}"
-    )
-    yield
-    logger.info("Virtual Person Managed Engine shutting down, saving states...")
-    orchestrator.save_all_avatars(wait_consolidation=True)
-    orchestrator.shutdown(wait=True)
-    logger.info("Virtual Person Managed Engine stopped cleanly.")
+ENGINE_INTERNAL_TOKEN = os.getenv("ENGINE_INTERNAL_TOKEN", "").strip()
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "google/gemma-4-31b-it").strip()
+ENABLE_ASYNC_CONSOLIDATION = os.getenv("ENABLE_ASYNC_CONSOLIDATION", "true").lower() == "true"
 
 
-app = FastAPI(
-    title="Virtual Person Managed Engine API",
-    version="0.2.0",
-    lifespan=lifespan,
-)
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _build_llm_client():
+    if OpenAI is None or (not LLM_API_KEY and not LLM_BASE_URL):
+        logger.warning("LLM_API_KEY / LLM_BASE_URL not configured; server running in DRY_RUN mode.")
+        return None
+    kwargs: Dict[str, Any] = {"api_key": LLM_API_KEY or "EMPTY"}
+    if LLM_BASE_URL:
+        kwargs["base_url"] = LLM_BASE_URL
+    return OpenAI(**kwargs)
 
 
 # ==============================================================================
-# 1. 请求与响应契约（对齐 ADR-0007 + 扩展关系与节律字段）
+# 1. 请求与响应强类型契约（对齐 ADR-0007，便于 Spring 对接）
 # ==============================================================================
+class EngineErrorCode(str, Enum):
+    PERSONA_NOT_READY = "PERSONA_NOT_READY"
+    CONVERSATION_NOT_FOUND = "CONVERSATION_NOT_FOUND"
+    STALE_VERSION = "STALE_VERSION"
+    TURN_CONFLICT = "TURN_CONFLICT"
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    UNAUTHORIZED = "UNAUTHORIZED"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+class ErrorResponse(BaseModel):
+    error_code: EngineErrorCode
+    message: str
+    trace_id: str
+    timestamp: str
+    details: Optional[Any] = None
+
+
 class TurnMessage(BaseModel):
-    message_id: str
-    sender_id: str
+    model_config = ConfigDict(extra="ignore")
+
+    message_id: str = Field(..., min_length=1)
+    sender_id: str = Field(..., min_length=1)
     sender_kind: Literal["USER", "PERSONA"] = "USER"
     content: str
     seq: Optional[int] = None
     timestamp: Optional[str] = None
 
 
+class ParticipantContract(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    user_id: str = Field(..., min_length=1)
+    relation_type: str = "stranger"
+    intimacy_baseline: float = Field(default=0.0, ge=-1.0, le=1.0)
+    emotional_vulnerability: float = Field(default=1.0, ge=0.5, le=3.0)
+    power_dynamic: Literal["equal", "superior", "subordinate"] = "equal"
+    social_contract_lore: str = "普通社交关系或陌生人。保持正常的社交边界、礼貌距离或默认防备。"
+
+
 class PersonaSnapshotRequest(BaseModel):
-    config_id: str
+    model_config = ConfigDict(extra="ignore")
+
+    config_id: str = Field(..., min_length=1)
     version: int = Field(..., ge=1)
-    character_name: str
+    character_name: str = Field(..., min_length=1)
     mbti: str = "INTP-T"
     profession: str = "software engineer"
     core_lore: str = ""
     traits: List[Dict[str, Any]] = Field(default_factory=list)
     memories: List[Dict[str, Any]] = Field(default_factory=list)
-    relationships: List[Dict[str, Any]] = Field(
-        default_factory=list,
-        description="可选：人际关系契约列表（对齐 RelationalProfile 字段）",
-    )
+
+
+class PersonaUpsertResponse(BaseModel):
+    persona_id: str
+    config_id: str
+    version: int
+    status: Literal["READY"] = "READY"
+    updated_at: str
 
 
 class ConversationUpsertRequest(BaseModel):
-    persona_id: str
+    model_config = ConfigDict(extra="ignore")
+
+    persona_id: str = Field(..., min_length=1)
     persona_config_id: Optional[str] = None
-    participants: List[Dict[str, Any]] = Field(default_factory=list)
+    participants: List[ParticipantContract] = Field(default_factory=list)
     reset: bool = False
     recent_messages: List[TurnMessage] = Field(default_factory=list)
 
 
+class ConversationUpsertResponse(BaseModel):
+    conversation_id: str
+    persona_id: str
+    persona_config_id: str
+    committed_seq: int
+    status: Literal["BOUND"] = "BOUND"
+
+
 class TurnCreateRequest(BaseModel):
-    turn_id: str
+    model_config = ConfigDict(extra="ignore")
+
+    turn_id: str = Field(..., min_length=1)
     speaker_id: str = "unknown_stranger"
     messages: List[TurnMessage] = Field(default_factory=list)
     context_hint: str = ""
     user_plans: Optional[List[Dict[str, Any]]] = None
-    reflect_temperature: float = 0.15
-    reply_temperature: float = 0.75
+
+
+class DisplayStrategyPayload(BaseModel):
+    masking_level: float
+    strategy_code: str
+    suggested_delay_seconds: float
+    bubble_mode: str
+
+
+class TurnCreateResponse(BaseModel):
+    turn_id: str
+    conversation_id: str
+    persona_id: str
+    status: Literal["PENDING", "COMMITTED", "SUPPRESSED"]
+    appended_messages: int
+    committed_seq: int
+    pending_seq: int
+    reply_text: str
+    display_strategy: DisplayStrategyPayload
+    state_snapshot: Dict[str, Any]
 
 
 class TurnCommitRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     status: Literal["COMMITTED", "SUPPRESSED"] = "COMMITTED"
     final_content: Optional[str] = None
     committed_seq: Optional[int] = None
 
 
-class EngineErrorCode(str, Enum):
-    PERSONA_NOT_READY = "PERSONA_NOT_READY"
-    CONVERSATION_NOT_FOUND = "CONVERSATION_NOT_FOUND"
-    STALE_VERSION = "STALE_VERSION"
+class TurnCommitResponse(BaseModel):
+    turn_id: str
+    conversation_id: str
+    status: Literal["COMMITTED", "SUPPRESSED"]
+    committed_seq: int
+
+
+class IdleTickRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    target_speaker_id: str = "unknown_stranger"
+    elapsed_minutes: Optional[float] = Field(default=None, ge=0.0)
+    generate_opening: bool = False
+
+
+class IdleTickResponse(BaseModel):
+    conversation_id: str
+    persona_id: str
+    should_initiate_chat: bool
+    dominant_drive: str
+    dominant_urgency: float
+    proactive_opening_hint: str
+    opening_message: Optional[str] = None
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    protocol: Literal["managed"] = "managed"
+    llm_mode: Literal["live", "dry_run"]
+    model_name: str
+    personas_count: int
+    conversations_count: int
 
 
 def error_response(
-    code: EngineErrorCode, message: str, http_status: int = 409
+    code: EngineErrorCode,
+    message: str,
+    http_status: int = status.HTTP_409_CONFLICT,
+    details: Optional[Any] = None,
 ) -> JSONResponse:
-    return JSONResponse(
-        status_code=http_status,
-        content={"error_code": code.value, "message": message},
+    payload = ErrorResponse(
+        error_code=code,
+        message=message,
+        trace_id=TRACE_ID_CTX.get(),
+        timestamp=_utc_now_iso(),
+        details=details,
     )
+    return JSONResponse(status_code=http_status, content=payload.model_dump())
 
 
 # ==============================================================================
-# 2. 内存状态存储与单会话串行锁管理器
+# 2. 会话协议状态存储（仅管 conversation 账本，心理内核全权委托 AvatarOrchestrator）
 # ==============================================================================
 class ConversationSession:
     def __init__(self, conversation_id: str, persona_id: str, config_id: str):
@@ -138,11 +232,26 @@ class ConversationSession:
         self.seen_message_ids: set[str] = set()
         self.committed_messages: List[Dict[str, Any]] = []
         self.pending_turns: Dict[str, Dict[str, Any]] = {}
+        self.committed_turns: Dict[str, Dict[str, Any]] = {}
+
+    def build_recent_openai_history(self, limit: int = 16) -> List[Dict[str, str]]:
+        """仅导出当前 conversation_id 专属的短期对话历史，隔离同一人在私聊/群聊的上下文"""
+        history: List[Dict[str, str]] = []
+        for m in self.committed_messages[-limit:]:
+            role = "assistant" if m["sender_kind"] == "PERSONA" else "user"
+            history.append({"role": role, "content": m["content"]})
+        return history
 
 
 class ManagedEngineStore:
     def __init__(self):
-        self.personas: Dict[str, Dict[str, Any]] = {}
+        self.llm_client = _build_llm_client()
+        self.orchestrator = AvatarOrchestrator(
+            llm_client=self.llm_client,
+            model_name=LLM_MODEL_NAME,
+            enable_async_consolidation=ENABLE_ASYNC_CONSOLIDATION,
+        )
+        self.persona_meta: Dict[str, Dict[str, Any]] = {}
         self.conversations: Dict[str, ConversationSession] = {}
         self._conv_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
@@ -154,200 +263,148 @@ store = ManagedEngineStore()
 
 
 # ==============================================================================
-# 3. 同步引擎推理辅助函数（供 asyncio.to_thread 调用，避免阻塞事件循环）
+# 3. FastAPI 实例、生命周期、链路追踪与全局异常处理
 # ==============================================================================
-def _run_pending_turn_sync(
-    avatar: PsiAvatar,
-    user_text: str,
-    context_hint: str,
-    speaker_id: str,
-    user_plans: Optional[List[Dict[str, Any]]],
-    reflect_temp: float,
-    reply_temp: float,
-) -> Dict[str, Any]:
-    """
-    执行单轮认知评估 + 心理内化 + 候选回复生成（不提前写历史、不触发异步巩固），
-    严格等待 /commit 接口确认后再落盘。
-    """
-    lock_ctx = (
-        orchestrator._llm_lock if orchestrator.serialize_llm_calls else nullcontext()
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    logger.info(
+        f"Virtual Person Managed Engine API starting | model={store.orchestrator.model_name} "
+        f"| llm_mode={'live' if store.llm_client else 'dry_run'}"
     )
-    with lock_ctx:
-        # 1. 统一单点认知评估 + 四级 OCC 调制 + 物理时钟推进与心理内化
-        avatar.appraise_and_update(
-            user_input=user_text,
-            context=context_hint,
-            speaker_id=speaker_id,
-            user_plans=user_plans,
-            temperature=reflect_temp,
+    yield
+    logger.info("Shutting down AvatarOrchestrator consolidation executor...")
+    store.orchestrator.shutdown(wait=True)
+
+
+app = FastAPI(
+    title="Virtual Person Managed Engine API",
+    version="1.1.0",
+    lifespan=lifespan,
+)
+
+
+@app.middleware("http")
+async def trace_and_timing_middleware(request: Request, call_next):
+    trace_id = (
+        request.headers.get("X-Trace-Id")
+        or request.headers.get("X-Request-Id")
+        or uuid.uuid4().hex[:16]
+    )
+    token = TRACE_ID_CTX.set(trace_id)
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    finally:
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        TRACE_ID_CTX.reset(token)
+
+    response.headers["X-Trace-Id"] = trace_id
+    response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+    return response
+
+
+async def verify_internal_token(
+    x_internal_token: Optional[str] = Header(default=None, alias="X-Internal-Token")
+):
+    if ENGINE_INTERNAL_TOKEN and x_internal_token != ENGINE_INTERNAL_TOKEN:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing X-Internal-Token",
         )
 
-        # 2. 拍下本轮纯净情绪快照（供后续 commit 阶段异步巩固使用，防止串轮）
-        emotion_snapshot = avatar.capture_turn_emotion_context(speaker_id=speaker_id)
 
-        # 3. 生成候选回复
-        chat_payload = avatar.get_common_chat_payload(
-            context=context_hint,
-            user_input=user_text,
-            speaker_id=speaker_id,
-        )
-        chat_resp = llm_client.chat.completions.create(
-            model=orchestrator.model_name,
-            messages=chat_payload,
-            temperature=reply_temp,
-        )
-        reply_text = (chat_resp.choices[0].message.content or "").strip()
-
-    # 4. 提取最新心理状态与表里分离/拟真节律元数据
-    state_snapshot = avatar.engine.get_current_avatar_state(speaker_id=speaker_id)
-    strategy = DisplayRuleCalculator.compute(state_snapshot)
-
-    return {
-        "reply_text": reply_text,
-        "emotion_snapshot": emotion_snapshot,
-        "state_snapshot": state_snapshot,
-        "masking_level": strategy.masking_level,
-        "strategy_code": strategy.strategy_code,
-        "suggested_delay_seconds": strategy.suggested_delay_seconds,
-        "bubble_mode": strategy.bubble_mode,
-    }
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_: Request, exc: RequestValidationError):
+    return error_response(
+        EngineErrorCode.VALIDATION_ERROR,
+        "Request payload validation failed",
+        http_status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        details=exc.errors(),
+    )
 
 
-def _sync_avatar_history(avatar: PsiAvatar, messages: List[Dict[str, Any]]) -> None:
-    """将 ConversationSession 的消息列表同步灌入 PsiAvatar 的短期历史窗口"""
-    hydrated = []
-    for m in messages:
-        hydrated.append(
-            {
-                "role": "assistant" if m.get("sender_kind") == "PERSONA" else "user",
-                "content": m.get("content", ""),
-                "timestamp": m.get("timestamp") or get_now_time_iso(),
-                "speaker": m.get("sender_id", "unknown"),
-                "credibility": 0.75 if m.get("sender_kind") == "PERSONA" else 1.0,
-            }
-        )
-    avatar.message_history.load_history(hydrated)
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_: Request, exc: HTTPException):
+    code = (
+        EngineErrorCode.UNAUTHORIZED
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED
+        else EngineErrorCode.INTERNAL_ERROR
+    )
+    return error_response(code, str(exc.detail), http_status=exc.status_code)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_: Request, exc: Exception):
+    logger.exception(f"[trace={TRACE_ID_CTX.get()}] Unhandled engine error: {exc}")
+    return error_response(
+        EngineErrorCode.INTERNAL_ERROR,
+        "Internal engine error",
+        http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
 
 
 # ==============================================================================
 # 4. 核心业务路由
 # ==============================================================================
-@app.get("/healthz")
+@app.get("/healthz", response_model=HealthResponse)
 async def healthz():
-    return {
-        "status": "ok",
-        "protocol": "managed",
-        "model": LLM_MODEL_NAME,
-        "personas_count": len(store.personas),
-        "conversations_count": len(store.conversations),
-    }
+    return HealthResponse(
+        status="ok",
+        protocol="managed",
+        llm_mode="live" if store.llm_client is not None else "dry_run",
+        model_name=store.orchestrator.model_name,
+        personas_count=len(store.persona_meta),
+        conversations_count=len(store.conversations),
+    )
 
 
-@app.put("/v1/personas/{persona_id}")
+@app.put(
+    "/v1/personas/{persona_id}",
+    response_model=PersonaUpsertResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
 async def upsert_persona(persona_id: str, req: PersonaSnapshotRequest):
-    """同步全量人设快照至 PsiAvatar；按 version 拒绝旧数据"""
-    start = time.perf_counter()
-    existing = store.personas.get(persona_id)
+    """同步全量人设快照至 AvatarOrchestrator 共享实例；按 version 拒绝旧数据"""
+    existing = store.persona_meta.get(persona_id)
     if existing and req.version < existing["version"]:
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-        logger.warning(
-            f"upsert_persona stale_version persona_id={persona_id} "
-            f"incoming={req.version} current={existing['version']} elapsed_ms={elapsed_ms}"
-        )
         return error_response(
             EngineErrorCode.STALE_VERSION,
             f"Incoming version {req.version} is older than {existing['version']}",
             http_status=status.HTTP_409_CONFLICT,
         )
 
-    # 1. 创建或复用已注册的 PsiAvatar（保留运行中的情绪/心境/关系演化状态）
-    avatar = orchestrator.avatars.get(persona_id)
-    if avatar is None:
-        avatar = PsiAvatar(
-            character_name=req.character_name,
-            mbti=req.mbti,
-            profession=req.profession,
-            lore_factory=lore_factory,
-            trait_factory=orchestrator.trait_normalizer,
-            llm_client=llm_client,
-            model_name=LLM_MODEL_NAME,
-        )
-        orchestrator.register_avatar(persona_id, avatar)
-    else:
-        with avatar._state_lock:
-            avatar.character_name = req.character_name
-            avatar.profession = req.profession
-            avatar.engine.profession = req.profession
-            avatar.renderer.character_name = req.character_name
-            avatar.renderer.profession = req.profession
-
-    # 2. 同步特质、记忆、社交关系契约与 L0~L3 知识本体图谱
-    now_iso = get_now_time_iso()
-    if req.traits:
-        avatar.update_trait(req.traits, update_time=now_iso)
-    if req.memories:
-        avatar.update_memory(req.memories, update_time=now_iso)
-    for rel_dict in req.relationships:
-        try:
-            profile = RelationalProfile(**rel_dict)
-            avatar.register_relationship(profile)
-        except Exception as exc:
-            logger.warning(f"Invalid relationship profile skipped for {persona_id}: {exc}")
-
-    with avatar._state_lock:
-        avatar.epistemic_graph.sync_from_traits_and_memories(
-            traits=avatar.trait_list,
-            memories=avatar.core_memories,
-        )
-
-    runtime_state = avatar.engine.get_current_avatar_state()
-    store.personas[persona_id] = {
-        "persona_id": persona_id,
-        "config_id": req.config_id,
-        "version": req.version,
-        "character_name": req.character_name,
-        "mbti": req.mbti,
-        "profession": req.profession,
-        "core_lore": req.core_lore,
-        "runtime_state": runtime_state,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-    elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-    logger.info(
-        f"upsert_persona persona_id={persona_id} config_id={req.config_id} "
-        f"version={req.version} traits={len(avatar.trait_list)} "
-        f"memories={len(avatar.core_memories)} elapsed_ms={elapsed_ms}"
+    await asyncio.to_thread(
+        store.orchestrator.upsert_persona_avatar,
+        persona_id=persona_id,
+        character_name=req.character_name,
+        mbti=req.mbti,
+        profession=req.profession,
+        traits=req.traits,
+        memories=req.memories,
     )
-    return {
-        "persona_id": persona_id,
+    now_iso = _utc_now_iso()
+    store.persona_meta[persona_id] = {
         "config_id": req.config_id,
         "version": req.version,
-        "status": "READY",
+        "updated_at": now_iso,
     }
+    return PersonaUpsertResponse(
+        persona_id=persona_id,
+        config_id=req.config_id,
+        version=req.version,
+        status="READY",
+        updated_at=now_iso,
+    )
 
 
-@app.get("/v1/personas/{persona_id}/state")
-async def get_persona_state(persona_id: str, speaker_id: str = "unknown_stranger"):
-    """供前端心理看板实时拉取指定角色在当前说话人视角下的 3D-Glass 心理状态"""
-    avatar = orchestrator.avatars.get(persona_id)
-    if avatar is None:
-        return error_response(
-            EngineErrorCode.PERSONA_NOT_READY,
-            f"Persona {persona_id} not synced yet",
-            http_status=status.HTTP_404_NOT_FOUND,
-        )
-    state = avatar.engine.get_current_avatar_state(speaker_id=speaker_id)
-    state["motive_tank"] = avatar.appraiser.motive_tank.snapshot()
-    return {"persona_id": persona_id, "speaker_id": speaker_id, "state": state}
-
-
-@app.put("/v1/conversations/{conversation_id}")
+@app.put(
+    "/v1/conversations/{conversation_id}",
+    response_model=ConversationUpsertResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
 async def upsert_conversation(conversation_id: str, req: ConversationUpsertRequest):
-    """绑定会话与人设版本；reset=True 时用 recent_messages 重建 PsiAvatar 短期记忆"""
-    logger.debug("upsert_conversation---begin conversation_id %s", conversation_id)
-    start = time.perf_counter()
-    if req.persona_id not in store.personas or req.persona_id not in orchestrator.avatars:
+    """绑定会话到共享 persona_id；将参与者关系契约注册到该虚拟人的社交图谱"""
+    if req.persona_id not in store.persona_meta:
         return error_response(
             EngineErrorCode.PERSONA_NOT_READY,
             f"Persona {req.persona_id} not synced yet",
@@ -355,55 +412,60 @@ async def upsert_conversation(conversation_id: str, req: ConversationUpsertReque
         )
 
     async with store.get_conv_lock(conversation_id):
-        persona = store.personas[req.persona_id]
-        avatar = orchestrator.avatars[req.persona_id]
-        cfg_id = req.persona_config_id or persona["config_id"]
+        meta = store.persona_meta[req.persona_id]
+        cfg_id = req.persona_config_id or meta["config_id"]
 
         if req.reset or conversation_id not in store.conversations:
             session = ConversationSession(conversation_id, req.persona_id, cfg_id)
             for msg in req.recent_messages:
-                if msg.message_id not in session.seen_message_ids:
-                    session.seen_message_ids.add(msg.message_id)
-                    msg_seq = (
-                        msg.seq if msg.seq is not None else (session.committed_seq + 1)
-                    )
-                    session.committed_messages.append(
-                        {
-                            "message_id": msg.message_id,
-                            "sender_id": msg.sender_id,
-                            "sender_kind": msg.sender_kind,
-                            "content": msg.content,
-                            "seq": msg_seq,
-                            "timestamp": msg.timestamp,
-                        }
-                    )
-                    session.committed_seq = max(session.committed_seq, msg_seq)
+                if msg.message_id in session.seen_message_ids:
+                    continue
+                session.seen_message_ids.add(msg.message_id)
+                msg_seq = msg.seq if msg.seq is not None else (session.committed_seq + 1)
+                session.committed_messages.append({
+                    "message_id": msg.message_id,
+                    "sender_id": msg.sender_id,
+                    "sender_kind": msg.sender_kind,
+                    "content": msg.content,
+                    "seq": msg_seq,
+                })
+                session.committed_seq = max(session.committed_seq, msg_seq)
             store.conversations[conversation_id] = session
-            _sync_avatar_history(avatar, session.committed_messages)
         else:
             session = store.conversations[conversation_id]
             session.persona_id = req.persona_id
             session.persona_config_id = cfg_id
 
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-        logger.info(
-            f"upsert_conversation conv_id={conversation_id} persona_id={req.persona_id} "
-            f"reset={req.reset} seq={session.committed_seq} elapsed_ms={elapsed_ms}"
+        # 将参与者关系注册到共享 PsiAvatar 的社交图谱中
+        avatar = store.orchestrator.avatars[req.persona_id]
+        for p in req.participants:
+            avatar.register_relationship(
+                RelationalProfile(
+                    target_user_id=p.user_id,
+                    relation_type=p.relation_type,
+                    intimacy_baseline=p.intimacy_baseline,
+                    emotional_vulnerability=p.emotional_vulnerability,
+                    power_dynamic=p.power_dynamic,
+                    social_contract_lore=p.social_contract_lore,
+                )
+            )
+
+        return ConversationUpsertResponse(
+            conversation_id=conversation_id,
+            persona_id=session.persona_id,
+            persona_config_id=session.persona_config_id,
+            committed_seq=session.committed_seq,
+            status="BOUND",
         )
-        logger.debug(f"upsert_conversation conv_id={conversation_id} persona_id={req.persona_id}")
-        return {
-            "conversation_id": conversation_id,
-            "persona_id": session.persona_id,
-            "persona_config_id": session.persona_config_id,
-            "committed_seq": session.committed_seq,
-            "status": "BOUND",
-        }
 
 
-@app.post("/v1/conversations/{conversation_id}/turns")
+@app.post(
+    "/v1/conversations/{conversation_id}/turns",
+    response_model=TurnCreateResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
 async def create_turn(conversation_id: str, req: TurnCreateRequest):
-    """串行追加消息、幂等去重、调用 OCC/PSI 引擎生成 pending 候选回复与拟真节律"""
-    start = time.perf_counter()
+    """串行追加会话消息、幂等去重、委托 AvatarOrchestrator 在共享人设上生成 pending 草稿"""
     if conversation_id not in store.conversations:
         return error_response(
             EngineErrorCode.CONVERSATION_NOT_FOUND,
@@ -413,77 +475,54 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
 
     async with store.get_conv_lock(conversation_id):
         session = store.conversations[conversation_id]
-        avatar = orchestrator.avatars.get(session.persona_id)
-        if session.persona_id not in store.personas or avatar is None:
+        if session.persona_id not in store.orchestrator.avatars:
             return error_response(
                 EngineErrorCode.PERSONA_NOT_READY,
                 f"Persona {session.persona_id} not ready",
                 http_status=status.HTTP_409_CONFLICT,
             )
 
-        # 幂等返回已存在的 pending turn（隐藏内部 _meta 字段）
         if req.turn_id in session.pending_turns:
-            return session.pending_turns[req.turn_id]["response"]
+            return TurnCreateResponse(**session.pending_turns[req.turn_id]["response"])
+        if req.turn_id in session.committed_turns:
+            return TurnCreateResponse(**session.committed_turns[req.turn_id]["create_response"])
+
+        # 先截取本轮追加前的会话短期历史，再将新消息计入已见
+        prior_history = session.build_recent_openai_history(limit=16)
 
         appended_count = 0
         user_chunks: List[str] = []
-        effective_speaker = req.speaker_id
-
         for msg in req.messages:
             if msg.message_id in session.seen_message_ids:
                 continue
             session.seen_message_ids.add(msg.message_id)
             next_seq = session.committed_seq + 1
-            session.committed_messages.append(
-                {
-                    "message_id": msg.message_id,
-                    "sender_id": msg.sender_id,
-                    "sender_kind": msg.sender_kind,
-                    "content": msg.content,
-                    "seq": next_seq,
-                    "timestamp": msg.timestamp,
-                }
-            )
+            session.committed_messages.append({
+                "message_id": msg.message_id,
+                "sender_id": msg.sender_id,
+                "sender_kind": msg.sender_kind,
+                "content": msg.content,
+                "seq": next_seq,
+            })
             session.committed_seq = next_seq
             appended_count += 1
-            if msg.sender_kind == "USER":
-                clean = (msg.content or "").strip()
-                if clean:
-                    user_chunks.append(clean)
-                if effective_speaker == "unknown_stranger" and msg.sender_id:
-                    effective_speaker = msg.sender_id
+            if msg.sender_kind == "USER" and msg.content.strip():
+                user_chunks.append(msg.content.strip())
 
-        combined_user_text = "\n".join(user_chunks).strip()
-        if not combined_user_text:
-            state_snapshot = avatar.engine.get_current_avatar_state(
-                speaker_id=effective_speaker
-            )
-            strategy = DisplayRuleCalculator.compute(state_snapshot)
-            result = {
-                "reply_text": "在。",
-                "emotion_snapshot": {},
-                "state_snapshot": state_snapshot,
-                "masking_level": strategy.masking_level,
-                "strategy_code": strategy.strategy_code,
-                "suggested_delay_seconds": strategy.suggested_delay_seconds,
-                "bubble_mode": strategy.bubble_mode,
-            }
-        else:
-            result = await asyncio.to_thread(
-                _run_pending_turn_sync,
-                avatar,
-                combined_user_text,
-                req.context_hint,
-                effective_speaker,
-                req.user_plans,
-                req.reflect_temperature,
-                req.reply_temperature,
-            )
+        combined_user_text = "\n".join(user_chunks)
 
-        store.personas[session.persona_id]["runtime_state"] = result["state_snapshot"]
+        prepared = await asyncio.to_thread(
+            store.orchestrator.prepare_pending_turn,
+            persona_id=session.persona_id,
+            user_message=combined_user_text,
+            speaker_id=req.speaker_id,
+            context_hint=req.context_hint,
+            recent_history=prior_history,
+            user_plans=req.user_plans,
+        )
+
         pending_seq = session.committed_seq + 1
-
-        response_payload = {
+        response_data = {
             "turn_id": req.turn_id,
             "conversation_id": conversation_id,
             "persona_id": session.persona_id,
@@ -491,35 +530,26 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
             "appended_messages": appended_count,
             "committed_seq": session.committed_seq,
             "pending_seq": pending_seq,
-            "reply_text": result["reply_text"],
-            "masking_level": result["masking_level"],
-            "strategy_code": result["strategy_code"],
-            "suggested_delay_seconds": result["suggested_delay_seconds"],
-            "bubble_mode": result["bubble_mode"],
-            "state_snapshot": result["state_snapshot"],
+            "reply_text": prepared["reply_text"],
+            "display_strategy": prepared["display_strategy"],
+            "state_snapshot": prepared["state_snapshot"],
         }
         session.pending_turns[req.turn_id] = {
-            "response": response_payload,
+            "response": response_data,
+            "speaker_id": req.speaker_id,
             "user_text": combined_user_text,
-            "speaker_id": effective_speaker,
-            "emotion_snapshot": result["emotion_snapshot"],
+            "frozen_emo_ctx": prepared["frozen_emo_ctx"],
         }
-
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-        logger.info(
-            f"create_turn conv_id={conversation_id} turn_id={req.turn_id} "
-            f"speaker={effective_speaker} appended={appended_count} "
-            f"mask={result['masking_level']} elapsed_ms={elapsed_ms}"
-        )
-        return response_payload
+        return TurnCreateResponse(**response_data)
 
 
-@app.post("/v1/conversations/{conversation_id}/turns/{turn_id}/commit")
-async def commit_turn(
-    conversation_id: str, turn_id: str, req: TurnCommitRequest
-):
-    """审核/落库后提交（写入对话历史并触发异步记忆巩固）或拦截（SUPPRESSED）"""
-    start = time.perf_counter()
+@app.post(
+    "/v1/conversations/{conversation_id}/turns/{turn_id}/commit",
+    response_model=TurnCommitResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def commit_turn(conversation_id: str, turn_id: str, req: TurnCommitRequest):
+    """Spring 审核落库后提交或拦截；仅 COMMITTED 时通知 AvatarOrchestrator 巩固记忆"""
     if conversation_id not in store.conversations:
         return error_response(
             EngineErrorCode.CONVERSATION_NOT_FOUND,
@@ -529,80 +559,122 @@ async def commit_turn(
 
     async with store.get_conv_lock(conversation_id):
         session = store.conversations[conversation_id]
-        pending_entry = session.pending_turns.pop(turn_id, None)
-        if not pending_entry:
-            return {
-                "turn_id": turn_id,
-                "conversation_id": conversation_id,
-                "status": req.status,
-                "committed_seq": session.committed_seq,
-            }
 
-        if req.status == "SUPPRESSED":
-            elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-            logger.info(
-                f"commit_turn conv_id={conversation_id} turn_id={turn_id} "
-                f"status=SUPPRESSED seq={session.committed_seq} elapsed_ms={elapsed_ms}"
+        if turn_id in session.committed_turns:
+            prev = session.committed_turns[turn_id]
+            if prev["status"] != req.status:
+                return error_response(
+                    EngineErrorCode.TURN_CONFLICT,
+                    f"Turn {turn_id} already finalized as {prev['status']}",
+                    http_status=status.HTTP_409_CONFLICT,
+                )
+            return TurnCommitResponse(
+                turn_id=turn_id,
+                conversation_id=conversation_id,
+                status=prev["status"],
+                committed_seq=prev["committed_seq"],
             )
-            return {
-                "turn_id": turn_id,
-                "conversation_id": conversation_id,
+
+        pending = session.pending_turns.pop(turn_id, None)
+        if not pending:
+            return TurnCommitResponse(
+                turn_id=turn_id,
+                conversation_id=conversation_id,
+                status=req.status,
+                committed_seq=session.committed_seq,
+            )
+
+        pending_resp = dict(pending["response"])
+        if req.status == "SUPPRESSED":
+            pending_resp["status"] = "SUPPRESSED"
+            session.committed_turns[turn_id] = {
                 "status": "SUPPRESSED",
                 "committed_seq": session.committed_seq,
+                "create_response": pending_resp,
             }
+            return TurnCommitResponse(
+                turn_id=turn_id,
+                conversation_id=conversation_id,
+                status="SUPPRESSED",
+                committed_seq=session.committed_seq,
+            )
 
-        pending_resp = pending_entry["response"]
         final_text = (
-            req.final_content
-            if req.final_content is not None
-            else pending_resp["reply_text"]
+            req.final_content if req.final_content is not None else pending_resp["reply_text"]
         )
         final_seq = (
-            req.committed_seq
-            if req.committed_seq is not None
-            else (session.committed_seq + 1)
+            req.committed_seq if req.committed_seq is not None else (session.committed_seq + 1)
         )
-        session.committed_messages.append(
-            {
-                "message_id": f"reply_{turn_id}",
-                "sender_id": session.persona_id,
-                "sender_kind": "PERSONA",
-                "content": final_text,
-                "seq": final_seq,
-                "timestamp": get_now_time_iso(),
-            }
-        )
+        session.committed_messages.append({
+            "message_id": f"reply_{turn_id}",
+            "sender_id": session.persona_id,
+            "sender_kind": "PERSONA",
+            "content": final_text,
+            "seq": final_seq,
+        })
         session.committed_seq = max(session.committed_seq, final_seq)
 
-        # 仅在 COMMITTED 后写入 PsiAvatar 短期历史、推进内生议程并按门控提交异步双轨巩固
-        avatar = orchestrator.avatars.get(session.persona_id)
-        user_text = pending_entry["user_text"]
-        speaker_id = pending_entry["speaker_id"]
-        if avatar is not None and user_text:
-            avatar.record_chat_turn(user_text, final_text, speaker_id=speaker_id)
-            if (
-                orchestrator.enable_async_consolidation
-                and orchestrator.llm_client is not None
-                and avatar.should_consolidate_turn(user_text, speaker_id=speaker_id)
-            ):
-                orchestrator._submit_async_consolidation(
-                    avatar,
-                    user_text,
-                    final_text,
-                    speaker_id,
-                    emotion_context=pending_entry["emotion_snapshot"],
-                )
-
-        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
-        logger.info(
-            f"commit_turn conv_id={conversation_id} turn_id={turn_id} "
-            f"status=COMMITTED seq={session.committed_seq} elapsed_ms={elapsed_ms}"
+        await asyncio.to_thread(
+            store.orchestrator.commit_pending_turn,
+            persona_id=session.persona_id,
+            user_message=pending["user_text"],
+            final_reply=final_text,
+            speaker_id=pending["speaker_id"],
+            frozen_emo_ctx=pending["frozen_emo_ctx"],
         )
-        return {
-            "turn_id": turn_id,
-            "conversation_id": conversation_id,
+
+        pending_resp["status"] = "COMMITTED"
+        pending_resp["reply_text"] = final_text
+        pending_resp["committed_seq"] = session.committed_seq
+        session.committed_turns[turn_id] = {
             "status": "COMMITTED",
             "committed_seq": session.committed_seq,
+            "create_response": pending_resp,
         }
-if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8088, reload=False)
+        return TurnCommitResponse(
+            turn_id=turn_id,
+            conversation_id=conversation_id,
+            status="COMMITTED",
+            committed_seq=session.committed_seq,
+        )
+
+
+@app.post(
+    "/v1/conversations/{conversation_id}/idle-tick",
+    response_model=IdleTickResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def idle_tick(conversation_id: str, req: IdleTickRequest):
+    """供 Spring 定时任务驱动共享人设的静默物理时钟，按需生成主动搭话开场白"""
+    if conversation_id not in store.conversations:
+        return error_response(
+            EngineErrorCode.CONVERSATION_NOT_FOUND,
+            f"Conversation {conversation_id} not bound",
+            http_status=status.HTTP_409_CONFLICT,
+        )
+
+    async with store.get_conv_lock(conversation_id):
+        session = store.conversations[conversation_id]
+        if req.generate_opening:
+            res = await asyncio.to_thread(
+                store.orchestrator.proactive_chat_if_needed,
+                key=session.persona_id,
+                target_speaker_id=req.target_speaker_id,
+                elapsed_minutes=req.elapsed_minutes,
+            )
+            proposal = res["proposal"]
+            opening_msg = res["message"] if res["initiated"] else None
+        else:
+            avatar = store.orchestrator.avatars[session.persona_id]
+            proposal = await asyncio.to_thread(avatar.tick_idle, req.elapsed_minutes)
+            opening_msg = None
+
+        return IdleTickResponse(
+            conversation_id=conversation_id,
+            persona_id=session.persona_id,
+            should_initiate_chat=bool(proposal.get("should_initiate_chat")),
+            dominant_drive=str(proposal.get("dominant_drive", "")),
+            dominant_urgency=float(proposal.get("dominant_urgency", 0.0)),
+            proactive_opening_hint=str(proposal.get("proactive_opening_hint", "")),
+            opening_message=opening_msg,
+        )
