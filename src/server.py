@@ -582,7 +582,6 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
             user_plans=req.user_plans,
         )
 
-        pending_seq = session.committed_seq + 1
         reply_text = prepared["reply_text"]
         bubbles = _split_reply_bubbles(reply_text)
         pending_seq = session.committed_seq + 1
