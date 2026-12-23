@@ -1,4 +1,4 @@
-from typing import Tuple, Dict, List,Optional
+from typing import Tuple, Dict, List,Optional, Any
 from pydantic import BaseModel, Field
 
 class TraitRangeConfig(BaseModel):
@@ -304,12 +304,20 @@ GENERATION_POWER_MAP = {
     "junior": ("subordinate", "对方是你的晚辈，语气可带一点长辈的关照、务实引导或包容。"),
 }
 
+CLOSENESS_OFFSET_MAP = {
+    "distant": (-0.25,"平时联系不多或关系疏远，交流保持一定客气和分寸"),
+    "normal": (0.0,""),
+    "close": (0.2,"平时走动频繁，关系很热络，说话更随行放松"),
+    "intimate": (0.35,"极度信任彼此，说话剋毫无顾忌，直来直去")
+}
+
 def build_relational_profile(
     user_id: str,
     relation_type: str = "stranger",
     generation: str = "peer",
     gender: str = "",
     custom_label: str = "",
+    closeness: str = "normal",
     intimacy_baseline: Optional[float] = None,
     emotional_vulnerability: Optional[float] = None,
     power_dynamic: Optional[str] = None,
@@ -317,8 +325,11 @@ def build_relational_profile(
 ) -> RelationalProfile:
     rel_key = (relation_type or "stranger").lower().strip()
     gen_key = (generation or "peer").lower().strip()
+    closeness_key = (closeness or "normal").lower().strip()
+
     preset = RELATION_PRESETS.get(rel_key, RELATION_PRESETS["stranger"])
     gen_power, gen_hint = GENERATION_POWER_MAP.get(gen_key, GENERATION_POWER_MAP["peer"])
+    c_offset, c_hint = CLOSENESS_OFFSET_MAP.get(closeness_key, (0.0, ""))
 
     # 权力结构优先级：显式传入 > leader/boss 强制上位 > 辈分推导 > 预设默认
     if power_dynamic:
@@ -328,6 +339,12 @@ def build_relational_profile(
     else:
         final_power = gen_power if gen_key in ("elder", "junior") else preset["power"]
 
+    #亲密度优先级 显示传入数值 > 关系预设 + 亲疏档位偏移（钳制在[-1.0, 1.0]）
+    if intimacy_baseline is not None:
+        final_intimacy = intimacy_baseline
+    else:
+        final_intimacy = round(max(-1.0, min(1.0, preset["intimacy"] + c_offset)), 3)
+
     # 拼装包含称呼、性别、辈分的完整契约描述
     meta_tags = []
     if custom_label:
@@ -336,12 +353,12 @@ def build_relational_profile(
         meta_tags.append(f"对方性别: {gender}")
     meta_prefix = f"（{'，'.join(meta_tags)}）" if meta_tags else ""
 
-    final_lore = social_contract_lore or f"{preset['lore']}{meta_prefix} {gen_hint}".strip()
+    final_lore = social_contract_lore or f"{preset['lore']}{meta_prefix} {gen_hint}{c_hint}".strip()
 
     return RelationalProfile(
         target_user_id=user_id,
         relation_type=rel_key,
-        intimacy_baseline=intimacy_baseline if intimacy_baseline is not None else preset["intimacy"],
+        intimacy_baseline=final_intimacy,
         emotional_vulnerability=(
             emotional_vulnerability if emotional_vulnerability is not None else preset["vuln"]
         ),

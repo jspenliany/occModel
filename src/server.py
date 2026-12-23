@@ -139,6 +139,7 @@ class ParticipantContract(BaseModel):
         "spouse", "parent", "child", "sibling",
     ] = "stranger"
     generation: Literal["elder", "peer", "junior"] = "peer"
+    closeness: Literal["distant", "normal", "close", "intimate"] = "normal"
     gender: str = ""  # 对话人性别，如 "male" / "female"
     custom_label: str = ""  # 可选具体称呼，如 "二舅" / "部门王总" / "大学室友"
     intimacy_baseline: Optional[float] = Field(default=None, ge=-1.0, le=1.0)
@@ -511,10 +512,14 @@ async def upsert_conversation(conversation_id: str, req: ConversationUpsertReque
         avatar = store.orchestrator.avatars[req.persona_id]
         for p in req.participants:
             avatar.register_relationship(
-                RelationalProfile(
-                    target_user_id=p.user_id,
+                build_relational_profile(
+                    user_id=p.user_id,
                     relation_type=p.relation_type,
                     intimacy_baseline=p.intimacy_baseline,
+                    generation=p.generation,
+                    closeness=p.closeness,
+                    gender=p.gender,
+                    custom_label=p.custom_label,
                     emotional_vulnerability=p.emotional_vulnerability,
                     power_dynamic=p.power_dynamic,
                     social_contract_lore=p.social_contract_lore,
@@ -755,4 +760,4 @@ async def idle_tick(conversation_id: str, req: IdleTickRequest):
         )
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8088, reload=False)
+    uvicorn.run(app, host="0.0.0.0", port=8081, reload=False)
