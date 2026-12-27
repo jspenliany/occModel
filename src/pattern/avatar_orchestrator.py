@@ -408,6 +408,12 @@ class AvatarOrchestrator:
         memories: list[dict] | None = None,
     ) -> PsiAvatar:
         """创建或热更新共享 PsiAvatar 实例（保留已有心境/情绪/关系演化，仅同步人设配置）"""
+        long_text = "\n".join(
+            m["fact_summary"].strip()
+            for m in memories
+            if m.get("fact_summary") is not None
+        )
+        logger.debug(f"upsert_persona_avatar {persona_id} m={long_text}")
         with self.get_persona_lock(persona_id):
             avatar = self.avatars.get(persona_id)
             if avatar is None:
