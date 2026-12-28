@@ -339,6 +339,33 @@ class AvatarOrchestrator:
         logger.debug(f"Successfully appended {key} to trait text: {trait_text}")
         return {}
 
+    def submit_async_trait_extraction(
+            self,
+            key: str,
+            raw_text: str,
+            trait_temp: float = 0.15,
+    ) -> Future | None:
+        """将前端配置的纯文本背景/记忆丢进后台线程池，异步执行双轨 Traits + Memories 抽取"""
+        clean_text = (raw_text or "").strip()
+        if not clean_text or key not in self.avatars or self.llm_client is None:
+            return None
+
+        avatar = self.avatars[key]
+        self._pending_futures = [f for f in self._pending_futures if not f.done()]
+
+        def _worker():
+            try:
+                lock_ctx = self._llm_lock if self.serialize_llm_calls else nullcontext()
+                with lock_ctx:
+                    return avatar.append_new_trait(clean_text, temperature=trait_temp)
+            except Exception as exc:
+                logger.error(f"Async trait extraction failed for [{key}]: {exc}")
+                return "error"
+
+        fut = self._consolidation_executor.submit(_worker)
+        self._pending_futures.append(fut)
+        return fut
+
     def save_all_avatars(self, wait_consolidation: bool = True):
         """批量将所有注册的虚拟人状态持久化到本地磁盘"""
         if wait_consolidation and self._pending_futures:
@@ -439,7 +466,14 @@ class AvatarOrchestrator:
                 if traits:
                     avatar.trait_list = [dict(t) for t in traits]
                 if memories:
-                    avatar.core_memories = [CoreMemoryNode.from_dict(m) for m in memories]
+                    raw_text = "\n".join(
+                        text
+                        for m in memories
+                        if not m.get("involved_entities")
+                        and (text := (m.get("fact_summary") or m.get("content") or m.get("text") or "").strip())
+                    )
+                    if raw_text:
+                        self.submit_async_trait_extraction(persona_id, raw_text)
                 avatar.epistemic_graph.sync_from_traits_and_memories(
                     avatar.trait_list, avatar.core_memories
                 )
