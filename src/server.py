@@ -40,18 +40,38 @@ orchestrator = AvatarOrchestrator(
 )
 orchestrator.load_avatar_from_storage("cat_hair", lore_factory)
 orchestrator.load_avatar_from_storage("cat_meet", lore_factory)
+SNAPSHOT_INTERVAL_SECONDS = int(os.getenv("PSI_SNAPSHOT_INTERVAL_SECONDS", "300"))
 
+
+async def _periodic_snapshot_loop():
+    while True:
+        await asyncio.sleep(SNAPSHOT_INTERVAL_SECONDS)
+        try:
+            # 定时快照不阻塞等待在途 LLM 巩固任务，防止卡住定时协程
+            await asyncio.to_thread(orchestrator.save_all_avatars, False)
+            logger.debug(f"Periodic psyche snapshot saved ({len(orchestrator.avatars)} personas).")
+        except Exception as exc:
+            logger.error(f"Periodic psyche snapshot failed: {exc}")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     logger.info(
-        f"Virtual Person Managed Engine starting... model={LLM_MODEL_NAME} base_url={LLM_BASE_URL}"
+        f"Virtual Person Managed Engine starting... model={LLM_MODEL_NAME} "
+        f"base_url={LLM_BASE_URL} snapshot_interval={SNAPSHOT_INTERVAL_SECONDS}s"
     )
-    yield
-    logger.info("Virtual Person Managed Engine shutting down, saving states...")
-    orchestrator.save_all_avatars(wait_consolidation=True)
-    orchestrator.shutdown(wait=True)
-    logger.info("Virtual Person Managed Engine stopped cleanly.")
+    snapshot_task = asyncio.create_task(_periodic_snapshot_loop())
+    try:
+        yield
+    finally:
+        snapshot_task.cancel()
+        try:
+            await snapshot_task
+        except asyncio.CancelledError:
+            pass
+        logger.info("Virtual Person Managed Engine shutting down, saving states...")
+        orchestrator.save_all_avatars(wait_consolidation=True)
+        orchestrator.shutdown(wait=True)
+        logger.info("Virtual Person Managed Engine stopped cleanly.")
 
 
 app = FastAPI(
