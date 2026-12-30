@@ -6,12 +6,9 @@ from src.pattern.psi_avatar import PsiAvatar
 from src.prompts.display_rules import DisplayRuleCalculator
 from src.logger_singleton import logger
 from collections import defaultdict
-from src.models.memory.memory_node import CoreMemoryNode
 from src.pattern.lore_factory import DynamicLoreFactory
 from datetime import datetime
-from zoneinfo import ZoneInfo
-
-SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+from src.utils.util_json import get_now_time_iso, SHANGHAI_TZ
 
 
 class MessageDebouncer:
@@ -372,7 +369,7 @@ class AvatarOrchestrator:
             logger.info(f"Waiting for {len(self._pending_futures)} pending consolidation tasks before saving...")
             self.wait_for_consolidation()
 
-        for key, avatar in self.avatars.items():
+        for key, avatar in list(self.avatars.items()):
             try:
                 archive_data = avatar.export_avatar_state()
                 file_path = os.path.join(self.storage_dir, f"{key}_psyche.json")
@@ -435,12 +432,9 @@ class AvatarOrchestrator:
         memories: list[dict] | None = None,
     ) -> PsiAvatar:
         """创建或热更新共享 PsiAvatar 实例（保留已有心境/情绪/关系演化，仅同步人设配置）"""
-        long_text = "\n".join(
-            m["fact_summary"].strip()
-            for m in memories
-            if m.get("fact_summary") is not None
-        )
-        logger.debug(f"upsert_persona_avatar {persona_id} m={long_text}")
+        safe_memories = memories or []
+        now_iso = get_now_time_iso()
+
         with self.get_persona_lock(persona_id):
             avatar = self.avatars.get(persona_id)
             if avatar is None:
@@ -448,32 +442,40 @@ class AvatarOrchestrator:
                     character_name=character_name,
                     mbti=mbti,
                     profession=profession,
-                    gender= gender,
                     lore_factory=self.lore_factory,
                     trait_factory=self.trait_normalizer,
                     llm_client=self.llm_client,
                     model_name=self.model_name,
+                    gender=gender,
                 )
                 self.register_avatar(persona_id, avatar)
             else:
                 avatar.character_name = character_name
                 avatar.profession = profession
                 avatar.gender = gender
+                avatar.engine.profession = profession
                 avatar.renderer.character_name = character_name
                 avatar.renderer.profession = profession
+                avatar.renderer.gender = gender
+
+            if traits:
+                avatar.update_trait(traits, update_time=now_iso)
+
+            if safe_memories:
+                structured_mems = [m for m in safe_memories if m.get("involved_entities")]
+                if structured_mems:
+                    avatar.update_memory(structured_mems, update_time=now_iso)
+
+                raw_text = "\n".join(
+                    text
+                    for m in safe_memories
+                    if not m.get("involved_entities")
+                    and (text := (m.get("fact_summary") or m.get("content") or m.get("text") or "").strip())
+                )
+                if raw_text:
+                    self.submit_async_trait_extraction(persona_id, raw_text)
 
             with avatar._state_lock:
-                if traits:
-                    avatar.trait_list = [dict(t) for t in traits]
-                if memories:
-                    raw_text = "\n".join(
-                        text
-                        for m in memories
-                        if not m.get("involved_entities")
-                        and (text := (m.get("fact_summary") or m.get("content") or m.get("text") or "").strip())
-                    )
-                    if raw_text:
-                        self.submit_async_trait_extraction(persona_id, raw_text)
                 avatar.epistemic_graph.sync_from_traits_and_memories(
                     avatar.trait_list, avatar.core_memories
                 )

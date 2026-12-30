@@ -85,5 +85,7 @@ class DynamicLoreFactory:
             identity_desc = " Under pressure, you operate on a highly sensitive wire; you are prone to intense internal anxiety and will exhibit sharp defensive or evasive characteristics if challenged."
 
         # 4. 拼装最终完整的 ROLE IDENTITY DEFINITION (严格规范句群间空格)
-        final_lore = f"A professional {profession.strip()}. {cognitive_desc}{conflict_desc} {identity_desc}"
+        prof_clean = (profession or "").strip()
+        prof_prefix = f"A professional {prof_clean}." if prof_clean else "An ordinary individual."
+        final_lore = f"{prof_prefix} {cognitive_desc}{conflict_desc} {identity_desc}"
         return final_lore

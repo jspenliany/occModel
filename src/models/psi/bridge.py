@@ -147,7 +147,11 @@ class PSI3DGlassBridge:
                 "resentment_scar": round(active_rel.resentment_scar, 3),
                 "interaction_count": active_rel.interaction_count,
                 "power_dynamic": active_rel.power_dynamic,
-                "social_contract_lore": active_rel.social_contract_lore
+                "social_contract_lore": active_rel.social_contract_lore,
+                "generation": getattr(active_rel, "generation", "peer"),
+                "closeness": getattr(active_rel, "closeness", "normal"),
+                "gender": getattr(active_rel, "gender", ""),
+                "custom_label": getattr(active_rel, "custom_label", ""),
             }
         }
 

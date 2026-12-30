@@ -30,11 +30,11 @@ class PsiAvatar:
         character_name: str,
         mbti: str,
         profession: str,
-        gender: str,
         lore_factory,
         trait_factory,
         llm_client=None,
         model_name: str = "google/gemma-4-31b-it",
+        gender: str = "",
     ):
         self.character_name = character_name
         self.profession = profession
@@ -956,6 +956,9 @@ class PsiAvatar:
                 self.character_name = metadata.get("character_name", self.character_name)
                 self.profession = metadata.get("profession", self.profession)
                 self.gender = metadata.get("gender", self.gender)
+                self.renderer.character_name = self.character_name
+                self.renderer.profession = self.profession
+                self.renderer.gender = self.gender
 
                 mbti = metadata.get("mbti", "UNKNOWN")
                 ocean_dna = metadata.get("ocean_dna", {})
