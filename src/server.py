@@ -364,6 +364,18 @@ async def upsert_persona(persona_id: str, req: PersonaSnapshotRequest):
             f"Incoming version {req.version} is older than {existing['version']}",
             http_status=status.HTTP_409_CONFLICT,
         )
+    if existing and req.version == existing["version"]:
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+        logger.warning(
+            f"upsert_persona idempotent_skip persona_id={persona_id} "
+            f"incoming={req.version} current={existing['version']} elapsed_ms={elapsed_ms}"
+        )
+        return {
+            "persona_id": persona_id,
+            "version": req.version,
+            "config_id": req.config_id,
+            "status": "READY",
+        }
 
     avatar = orchestrator.upsert_persona_avatar(
         persona_id=persona_id,
@@ -571,6 +583,8 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
         store.personas[session.persona_id]["runtime_state"] = prep["state_snapshot"]
         pending_seq = session.committed_seq + 1
         ds = prep["display_strategy"]
+        raw_reply = prep["reply_text"]
+        bubbles = [b.strip() for b in raw_reply.split("||") if b.strip() or [raw_reply]]
 
         response_payload = {
             "turn_id": req.turn_id,
@@ -581,6 +595,7 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
             "committed_seq": session.committed_seq,
             "pending_seq": pending_seq,
             "reply_text": prep["reply_text"],
+            "bubbles": bubbles,
             "masking_level": ds["masking_level"],
             "strategy_code": ds["strategy_code"],
             "suggested_delay_seconds": ds["suggested_delay_seconds"],
