@@ -494,6 +494,7 @@ async def create_turn(conversation_id: str, req: TurnCreateRequest):
         effective_speaker = req.speaker_id
 
         for msg in req.messages:
+            logger.debug(f"new msg id={msg.message_id} content={msg.content}")
             if msg.message_id in session.seen_message_ids:
                 continue
             session.seen_message_ids.add(msg.message_id)
@@ -666,4 +667,4 @@ async def commit_turn(
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8088, reload=False)
+    uvicorn.run(app, host="0.0.0.0", port=8081, reload=False)
