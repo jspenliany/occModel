@@ -496,6 +496,7 @@ class AvatarOrchestrator:
         两阶段提交 - 阶段 1 (Prepare)：
         在共享 PsiAvatar 上执行认知评估、心境/情绪结算与草稿生成，但不写入对话历史、不触发记忆巩固。
         """
+        logger.debug(f"prepare_pending_turn begin......[person_id={persona_id}  user_message={user_message}  speaker_id={speaker_id}  context_hint={context_hint}  recent_history={recent_history} reflect_tempe={reflect_tempe} system_tempe={system_tempe}]")
         avatar = self.avatars[persona_id]
         clean_msg = (user_message or "").strip()
         llm_lock = self._llm_lock if self.serialize_llm_calls else nullcontext()
@@ -554,6 +555,7 @@ class AvatarOrchestrator:
         两阶段提交 - 阶段 2 (Commit)：
         上游审核落库后确认提交：推进内生议程与伴侣耳濡目染，并按门控提交后台异步记忆巩固。
         """
+        logger.debug(f"commit_pending_turn begin.....person_id={persona_id} user_message={user_message} final_reply={final_reply} speaker_id={speaker_id}")
         avatar = self.avatars.get(persona_id)
         if avatar is None:
             return
